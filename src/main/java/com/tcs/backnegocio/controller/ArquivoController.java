@@ -32,9 +32,9 @@ public class ArquivoController {
     private final ArquivoService arquivoService;
 
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ResponseEntity<ArquivoUploadResponseDTO> upload(@RequestParam("folderId") Integer folderId,
+    public ResponseEntity<ArquivoUploadResponseDTO> upload(@RequestParam("destinationPath") String destinationPath,
                                                            @RequestParam("file") MultipartFile file) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(arquivoService.upload(folderId, file));
+        return ResponseEntity.status(HttpStatus.CREATED).body(arquivoService.upload(destinationPath, file));
     }
 
     @GetMapping("/{id:\\d+}")
@@ -42,9 +42,9 @@ public class ArquivoController {
         return ResponseEntity.ok(arquivoService.findById(id));
     }
 
-    @GetMapping("/download/{id:\\d+}")
-    public ResponseEntity<byte[]> download(@PathVariable Integer id) {
-        ArquivoDownloadDTO arquivo = arquivoService.downloadById(id);
+    @GetMapping("/download")
+    public ResponseEntity<byte[]> download(@RequestParam("path") String path) {
+        ArquivoDownloadDTO arquivo = arquivoService.downloadByPath(path);
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.parseMediaType(arquivo.getTipo()));

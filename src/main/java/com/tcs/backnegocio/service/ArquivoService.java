@@ -5,13 +5,15 @@ import com.tcs.backnegocio.dto.arquivo.ArquivoDownloadDTO;
 import com.tcs.backnegocio.dto.arquivo.ArquivoUploadResponseDTO;
 import com.tcs.backnegocio.entity.Arquivo;
 import com.tcs.backnegocio.entity.DocumentStatus;
+import com.tcs.backnegocio.entity.Equipe;
 import com.tcs.backnegocio.entity.Folder;
 import com.tcs.backnegocio.exception.BusinessException;
 import com.tcs.backnegocio.exception.ResourceNotFoundException;
 import com.tcs.backnegocio.repository.ArquivoRepository;
 import com.tcs.backnegocio.repository.DocumentStatusRepository;
+import com.tcs.backnegocio.repository.EquipeRepository;
 import com.tcs.backnegocio.repository.FolderRepository;
-import com.tcs.backnegocio.storage.SupabaseStorageService;
+import com.tcs.backnegocio.storage.LocalStorageService;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,12 +23,12 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.List;
 import java.util.Objects;
-import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
@@ -37,71 +39,29 @@ public class ArquivoService {
 
     private final ArquivoRepository arquivoRepository;
     private final FolderRepository folderRepository;
+    private final EquipeRepository equipeRepository;
     private final DocumentStatusRepository documentStatusRepository;
-    private final SupabaseStorageService supabaseStorageService;
+    private final LocalStorageService localStorageService;
     private final EquipeAccessService equipeAccessService;
     private final DocumentJobPublisher documentJobPublisher;
 
     @Transactional
-    public ArquivoUploadResponseDTO upload(Integer folderId, MultipartFile file) {
-        Folder folder = getActiveFolderOrThrow(folderId);
-        Integer equipeId = folder.getEquipe().getId();
-
-        if (Boolean.TRUE.equals(folder.getDeleted())) {
-            throw new BusinessException("Cannot upload into deleted folder");
-        }
+    public ArquivoUploadResponseDTO upload(String destinationPath, MultipartFile file) {
+        ResolvedPath resolvedPath = resolveAuthorizedPath(destinationPath);
 
         String fileName = file.getOriginalFilename();
         if (fileName == null || fileName.isBlank()) {
             throw new BusinessException("File name is required");
         }
 
-        if (arquivoRepository.existsActiveByNameAndFolder(fileName, folderId)) {
-            throw new BusinessException("File name already exists in this folder", HttpStatus.CONFLICT);
-        }
-
-        DocumentStatus uploadedStatus = documentStatusRepository.findByStatusName(STATUS_UPLOADED)
-            .orElseThrow(() -> new BusinessException("Document status 'UPLOADED' is not configured", HttpStatus.INTERNAL_SERVER_ERROR));
-
-        String fileHash = sha256Hex((equipeId + ":" + folderId + ":" + fileName + ":" + UUID.randomUUID()).getBytes(StandardCharsets.UTF_8));
-        String contentHash = calculateContentHash(file);
-
-        String path = supabaseStorageService.upload(file, equipeId, folderId);
-
-        Arquivo arquivo = Arquivo.builder()
-                .nome(fileName)
-                .path(path)
-            .fileHash(fileHash)
-            .contentHash(contentHash)
-                .tamanho(file.getSize())
-                .tipo(file.getContentType())
-                .folder(folder)
-            .status(uploadedStatus)
-            .totalChunks(0)
-                .deleted(false)
-                .build();
-
-        Arquivo saved = arquivoRepository.save(arquivo);
-
-        documentJobPublisher.enqueueDocument(saved.getId(), saved.getPath());
-        log.info("event=document_job_enqueued_on_upload documentId={} filePath={}", saved.getId(), saved.getPath());
+        String savedPath = localStorageService.save(file, resolvedPath.normalizedPath());
 
         return ArquivoUploadResponseDTO.builder()
-                .id(saved.getId())
-                .nome(saved.getNome())
-                .path(saved.getPath())
-                .fileHash(saved.getFileHash())
-                .contentHash(saved.getContentHash())
-                .tamanho(saved.getTamanho())
-                .tipo(saved.getTipo())
-                .folderId(saved.getFolder().getId())
-                .statusId(saved.getStatus().getId())
-                .statusName(saved.getStatus().getStatusName())
-                .totalChunks(saved.getTotalChunks())
-                .deleted(saved.getDeleted())
-                .dataUpload(saved.getDataUpload())
-                .updatedAt(saved.getUpdatedAt())
-                .publicUrl(supabaseStorageService.buildPublicUrl(saved.getPath()))
+                .nome(fileName)
+                .path(savedPath)
+                .tamanho(file.getSize())
+                .tipo(Objects.requireNonNullElse(file.getContentType(), "application/octet-stream"))
+                .caminhoBase(resolvedPath.caminhoBase())
                 .build();
     }
 
@@ -111,18 +71,20 @@ public class ArquivoService {
         return toResponse(arquivo);
     }
 
-        public ArquivoDownloadDTO downloadById(Integer id) {
-            Arquivo arquivo = getActiveArquivoOrThrow(id);
+    public ArquivoDownloadDTO downloadByPath(String path) {
+        ResolvedPath resolvedPath = resolveAuthorizedPath(path);
 
-        byte[] conteudo = supabaseStorageService.download(arquivo.getPath());
+        byte[] conteudo = localStorageService.load(resolvedPath.normalizedPath());
+        String nome = Paths.get(resolvedPath.normalizedPath()).getFileName().toString();
 
         return ArquivoDownloadDTO.builder()
-            .nome(arquivo.getNome())
-            .tipo(Objects.requireNonNullElse(arquivo.getTipo(), "application/octet-stream"))
-            .tamanho(arquivo.getTamanho())
+            .nome(nome)
+            .path(resolvedPath.normalizedPath())
+            .tipo("application/octet-stream")
+            .tamanho((long) conteudo.length)
             .conteudo(conteudo)
             .build();
-        }
+    }
 
     public List<ArquivoResponseDTO> findByFolder(Integer folderId) {
         getActiveFolderOrThrow(folderId);
@@ -231,6 +193,32 @@ public class ArquivoService {
         return arquivo;
     }
 
+    private ResolvedPath resolveAuthorizedPath(String rawPath) {
+        if (rawPath == null || rawPath.isBlank()) {
+            throw new BusinessException("Path is required", HttpStatus.BAD_REQUEST);
+        }
+
+        Path normalized = Paths.get(rawPath).normalize().toAbsolutePath();
+        List<Integer> accessibleEquipeIds = equipeAccessService.getAccessibleEquipeIdsForCurrentUser();
+        List<Equipe> accessibleEquipes = equipeRepository.findAllById(accessibleEquipeIds);
+
+        for (Equipe equipe : accessibleEquipes) {
+            if (equipe.getCaminhoBase() == null || equipe.getCaminhoBase().isBlank()) {
+                continue;
+            }
+
+            Path base = Paths.get(equipe.getCaminhoBase()).normalize().toAbsolutePath();
+            if (normalized.startsWith(base)) {
+                return new ResolvedPath(normalized.toString(), base.toString());
+            }
+        }
+
+        throw new BusinessException("Path is outside allowed directories for the current user", HttpStatus.FORBIDDEN);
+    }
+
+    private record ResolvedPath(String normalizedPath, String caminhoBase) {
+    }
+
     private ArquivoResponseDTO toResponse(Arquivo arquivo) {
         return ArquivoResponseDTO.builder()
                 .id(arquivo.getId())
@@ -248,14 +236,6 @@ public class ArquivoService {
                 .dataUpload(arquivo.getDataUpload())
                 .updatedAt(arquivo.getUpdatedAt())
                 .build();
-    }
-
-    private String calculateContentHash(MultipartFile file) {
-        try {
-            return sha256Hex(file.getBytes());
-        } catch (IOException e) {
-            throw new BusinessException("Failed to calculate content hash");
-        }
     }
 
     private String sha256Hex(byte[] input) {

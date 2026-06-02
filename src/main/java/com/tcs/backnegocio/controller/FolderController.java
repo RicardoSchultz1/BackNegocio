@@ -2,6 +2,7 @@ package com.tcs.backnegocio.controller;
 
 import com.tcs.backnegocio.dto.folder.FolderCreateDTO;
 import com.tcs.backnegocio.dto.folder.FolderContentDTO;
+import com.tcs.backnegocio.dto.folder.FolderContentRequestDTO;
 import com.tcs.backnegocio.dto.folder.FolderMoveDTO;
 import com.tcs.backnegocio.dto.folder.FolderResponseDTO;
 import com.tcs.backnegocio.dto.folder.FolderSummaryDTO;
@@ -50,9 +51,9 @@ public class FolderController {
         return ResponseEntity.ok(folderService.findTree(folderId));
     }
 
-    @GetMapping("/content/{folderId:\\d+}")
-    public ResponseEntity<FolderContentDTO> findContent(@PathVariable Integer folderId) {
-        return ResponseEntity.ok(folderService.findContent(folderId));
+    @PostMapping("/content")
+    public ResponseEntity<FolderContentDTO> findContent(@Valid @RequestBody FolderContentRequestDTO request) {
+        return ResponseEntity.ok(folderService.findContentByPath(request.getPath()));
     }
 
     @PutMapping("/{id:\\d+}")

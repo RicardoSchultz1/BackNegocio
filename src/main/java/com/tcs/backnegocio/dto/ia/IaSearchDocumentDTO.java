@@ -8,7 +8,19 @@ import lombok.Data;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class IaSearchDocumentDTO {
     @JsonProperty("document_id")
-    private Integer documentId;
+    private String documentId;
+
+    @JsonProperty("chunk_index")
+    private Integer chunkIndex;
+
+    @JsonProperty("page_number")
+    private Integer pageNumber;
+
+    @JsonProperty("similarity")
+    private Double similarity;
+
+    @JsonProperty("chunk_text")
+    private String chunkText;
 
     @JsonProperty("arquivo_nome")
     private String arquivoNome;

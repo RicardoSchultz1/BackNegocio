@@ -7,7 +7,6 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -15,7 +14,7 @@ import java.io.IOException;
 import java.util.Objects;
 import java.util.UUID;
 
-@Service
+// NOTE: No longer used. Storage is now handled by LocalStorageService.
 public class SupabaseStorageService {
 
     private final RestTemplate restTemplate = new RestTemplate();

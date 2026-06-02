@@ -1,6 +1,7 @@
 package com.tcs.backnegocio.controller;
 
 import com.tcs.backnegocio.dto.equipe.EquipeCreateDTO;
+import com.tcs.backnegocio.dto.equipe.EquipeAccessResponseDTO;
 import com.tcs.backnegocio.dto.equipe.EquipeFuncionariosResponseDTO;
 import com.tcs.backnegocio.dto.equipe.EquipeResponseDTO;
 import com.tcs.backnegocio.dto.equipe.EquipeUpdateDTO;
@@ -50,7 +51,7 @@ public class EquipeController {
     }
 
     @GetMapping("/access")
-    public ResponseEntity<List<EquipeResponseDTO>> findAccessible() {
+    public ResponseEntity<List<EquipeAccessResponseDTO>> findAccessible() {
         return ResponseEntity.ok(equipeService.findAccessible());
     }
 

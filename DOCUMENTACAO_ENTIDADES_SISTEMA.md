@@ -2,6 +2,24 @@
 
 Este documento descreve as entidades JPA do sistema, seus campos, relacionamentos e principais restricoes de banco.
 
+## Mudancas de regra de negocio refletidas no modelo
+
+1. Soft delete de Usuario
+- O campo `usuario.ativo` passou a ser obrigatorio com default `true`.
+- Exclusao funcional de usuario agora e inativacao (`ativo = false`).
+
+2. Filtro funcional por usuario ativo
+- Consultas funcionais que listam usuarios (diretamente ou por equipe) aplicam filtro de ativo.
+- Isso evita retorno de usuarios inativos em fluxos operacionais.
+
+3. Compatibilidade com bases existentes
+- O `schema.sql` adiciona/normaliza a coluna `usuario.ativo` em ambientes legados.
+- Registros antigos com `ativo` nulo sao atualizados para `true`.
+
+4. Equipe como ancora de caminho para operacoes de pasta
+- O campo `equipe.caminho_base` passou a ser usado como base para operacoes fisicas de pastas.
+- Criacao/rename/move de folder passam a refletir no filesystem sob esse caminho.
+
 ## Visao Geral
 
 As entidades principais estao no pacote `com.tcs.backnegocio.entity`:
@@ -54,6 +72,7 @@ erDiagram
 - `nomeEmpresa` (String, obrigatorio, max 100, coluna `nome_empresa`).
 - `idAdm` (Integer, opcional, coluna `id_adm`).
 - `idUser` (Integer, opcional, coluna `id_user`).
+- `caminhoBase` (String, opcional, max 500, coluna `caminho_base`).
 - `empresa` (Empresa): relacionamento N:1 via coluna `id_empresa`.
 - `usuarios` (List<Usuario>): relacionamento N:N inverso (`mappedBy = equipes`).
 
@@ -61,6 +80,7 @@ erDiagram
 
 - A serializacao JSON usa `@JsonBackReference` para evitar ciclo no lado filho de Equipe -> Empresa.
 - A colecao `usuarios` e ignorada no JSON (`@JsonIgnore`).
+- `caminho_base` representa o diretorio base usado para criacao e manutencao fisica das pastas da equipe.
 
 ## Entidade: Usuario
 
@@ -106,6 +126,7 @@ erDiagram
 ### Regras e observacoes
 
 - Campos `parent` e `equipe` sao ignorados no JSON (`@JsonIgnore`).
+- O caminho fisico efetivo de um folder e derivado de `equipe.caminho_base` + hierarquia de parents.
 
 ## Entidade: Arquivo
 

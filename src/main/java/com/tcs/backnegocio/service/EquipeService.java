@@ -1,6 +1,7 @@
 package com.tcs.backnegocio.service;
 
 import com.tcs.backnegocio.dto.equipe.EquipeCreateDTO;
+import com.tcs.backnegocio.dto.equipe.EquipeAccessResponseDTO;
 import com.tcs.backnegocio.dto.equipe.EquipeFuncionarioDTO;
 import com.tcs.backnegocio.dto.equipe.EquipeFuncionariosResponseDTO;
 import com.tcs.backnegocio.dto.equipe.EquipeResponseDTO;
@@ -14,9 +15,14 @@ import com.tcs.backnegocio.repository.EmpresaRepository;
 import com.tcs.backnegocio.repository.EquipeRepository;
 import com.tcs.backnegocio.repository.UsuarioRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.IOException;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.List;
 
 @Service
@@ -39,10 +45,13 @@ public class EquipeService {
                 .findFirst()
                 .orElseThrow(() -> new BusinessException("Authenticated user has no empresa associated"));
 
+        String caminhoEquipe = createPhysicalTeamFolder(dto.getCaminhoBase(), dto.getNomeEmpresa());
+
         Equipe equipe = Equipe.builder()
                 .nomeEmpresa(dto.getNomeEmpresa())
                 .idAdm(adm.getId())
                 .idUser(dto.getIdUser())
+            .caminhoBase(caminhoEquipe)
                 .empresa(empresa)
                 .build();
 
@@ -84,6 +93,9 @@ public class EquipeService {
 
         equipeAccessService.validateCurrentUserAccess(equipe.getId());
         equipe.setNomeEmpresa(dto.getNomeEmpresa());
+        if (dto.getCaminhoBase() != null) {
+            equipe.setCaminhoBase(dto.getCaminhoBase());
+        }
         Equipe saved = equipeRepository.save(equipe);
 
         folderService.syncRootFolderNameWithEquipe(saved.getId(), saved.getNomeEmpresa());
@@ -108,7 +120,7 @@ public class EquipeService {
                 .build();
     }
 
-        public List<EquipeResponseDTO> findAccessible() {
+        public List<EquipeAccessResponseDTO> findAccessible() {
         Usuario usuario = equipeAccessService.getAuthenticatedUsuarioOrThrow();
 
         List<Integer> empresaIdsAsAdmin = empresaRepository.findAllByIdAdm(usuario.getId())
@@ -121,7 +133,11 @@ public class EquipeService {
             : equipeRepository.findByEmpresaIdIn(empresaIdsAsAdmin);
 
         return equipes.stream()
-            .map(this::toResponseDTO)
+            .map(equipe -> EquipeAccessResponseDTO.builder()
+                .id(equipe.getId())
+                .nome(equipe.getNomeEmpresa())
+                .caminho(equipe.getCaminhoBase())
+                .build())
             .toList();
         }
 
@@ -139,6 +155,7 @@ public class EquipeService {
                 .idAdm(equipe.getIdAdm())
                 .idUser(equipe.getIdUser())
                 .idEmpresa(equipe.getEmpresa() != null ? equipe.getEmpresa().getId() : null)
+                .caminhoBase(equipe.getCaminhoBase())
                 .build();
     }
 
@@ -147,5 +164,24 @@ public class EquipeService {
                 .stream()
                 .map(this::toResponseDTO)
                 .toList();
+    }
+
+    private String createPhysicalTeamFolder(String caminhoBase, String nomeEquipe) {
+        try {
+            Path basePath = Paths.get(caminhoBase).normalize().toAbsolutePath();
+            String nomeDiretorioEquipe = nomeEquipe.trim();
+            Path teamPath = basePath.resolve(nomeDiretorioEquipe).normalize().toAbsolutePath();
+
+            if (!teamPath.startsWith(basePath)) {
+                throw new BusinessException("Nome da equipe gera caminho invalido", HttpStatus.BAD_REQUEST);
+            }
+
+            java.nio.file.Files.createDirectories(teamPath);
+            return teamPath.toString();
+        } catch (InvalidPathException ex) {
+            throw new BusinessException("Caminho base invalido: " + ex.getMessage(), HttpStatus.BAD_REQUEST);
+        } catch (IOException ex) {
+            throw new BusinessException("Nao foi possivel criar pasta da equipe: " + ex.getMessage(), HttpStatus.INTERNAL_SERVER_ERROR);
+        }
     }
 }

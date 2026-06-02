@@ -16,4 +16,5 @@ public class EquipeResponseDTO {
     private Integer idAdm;
     private Integer idUser;
     private Integer idEmpresa;
+    private String caminhoBase;
 }

@@ -22,6 +22,6 @@ public record IaSearchProperties(String search) {
     }
 
     public String askChunksUrlOrDefault() {
-        return baseUrlOrDefault() + "/ask/chunks";
+        return baseUrlOrDefault() + "/ask";
     }
 }

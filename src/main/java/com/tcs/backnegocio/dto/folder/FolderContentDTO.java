@@ -1,6 +1,5 @@
 package com.tcs.backnegocio.dto.folder;
 
-import com.tcs.backnegocio.dto.arquivo.ArquivoResponseDTO;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -14,7 +13,9 @@ import java.util.List;
 @AllArgsConstructor
 public class FolderContentDTO {
 
-    private FolderResponseDTO pasta;
-    private List<FolderResponseDTO> subpastas;
-    private List<ArquivoResponseDTO> arquivos;
+    private String path;
+    private List<PathNameItemDTO> subpastas;
+    private List<PathNameItemDTO> arquivos;
+    private Integer quantidadePastas;
+    private Integer quantidadeArquivos;
 }

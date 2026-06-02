@@ -7,6 +7,7 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -19,6 +20,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
@@ -31,29 +33,44 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                                     HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
 
+        String requestUri = request.getRequestURI();
+        String method = request.getMethod();
+        
         // libera requisições OPTIONS (preflight do CORS)
-        if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
+        if ("OPTIONS".equalsIgnoreCase(method)) {
+            log.debug("Requisição OPTIONS (preflight CORS): {}", requestUri);
             response.setStatus(HttpServletResponse.SC_OK);
             return;
         }
 
         String authHeader = request.getHeader("Authorization");
+        log.debug("Processando requisição: {} {}", method, requestUri);
+        log.debug("Authorization header presente: {}", authHeader != null);
+        
+        if (authHeader != null) {
+            log.debug("Authorization header iniciado com Bearer: {}", authHeader.startsWith("Bearer "));
+        }
 
         // sem token -> continua a requisição
         if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+            log.debug("Sem token JWT válido para: {} {}", method, requestUri);
             filterChain.doFilter(request, response);
             return;
         }
 
         String token = authHeader.substring(7);
+        log.debug("Token extraído, comprimento: {}", token.length());
 
         // token inválido -> continua sem autenticação
         if (!jwtUtil.isTokenValid(token)) {
+            log.warn("Token JWT inválido para: {} {}", method, requestUri);
             filterChain.doFilter(request, response);
             return;
         }
 
+        log.debug("Token JWT válido");
         String email = jwtUtil.extractEmail(token);
+        log.debug("Email extraído do token: {}", email);
 
         if (email != null
                 && SecurityContextHolder.getContext().getAuthentication() == null) {
@@ -84,6 +101,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
                 SecurityContextHolder.getContext()
                         .setAuthentication(authentication);
+                
+                log.info("Autenticação JWT setada para: {} com roles: {}", email, authorities);
+            } else {
+                log.warn("Usuário não encontrado ou inativo: {}", email);
             }
         }
 

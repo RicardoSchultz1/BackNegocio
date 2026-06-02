@@ -6,38 +6,45 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tcs.backnegocio.config.IaSearchProperties;
 import com.tcs.backnegocio.dto.ia.IaAskChunksInputDTO;
-import com.tcs.backnegocio.dto.ia.IaAskChunksRequestDTO;
 import com.tcs.backnegocio.dto.ia.IaSearchRequestDTO;
 import com.tcs.backnegocio.dto.ia.IaSearchDocumentDTO;
 import com.tcs.backnegocio.dto.ia.IaSearchResponseDTO;
+import com.tcs.backnegocio.entity.Equipe;
 import com.tcs.backnegocio.exception.BusinessException;
-import com.tcs.backnegocio.repository.DocumentChunkRepository;
+import com.tcs.backnegocio.repository.EquipeRepository;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
-import java.util.Objects;
+import com.tcs.backnegocio.service.EquipeAccessService;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 
 @Service
 public class IaSearchService {
 
     private final RestTemplate restTemplate = new RestTemplate();
     private final IaSearchProperties iaSearchProperties;
-    private final DocumentChunkRepository documentChunkRepository;
+        private final EquipeRepository equipeRepository;
+        private final EquipeAccessService equipeAccessService;
     private final ObjectMapper objectMapper;
 
     public IaSearchService(
             IaSearchProperties iaSearchProperties,
-            DocumentChunkRepository documentChunkRepository,
+                        EquipeRepository equipeRepository,
+                        EquipeAccessService equipeAccessService,
             ObjectMapper objectMapper
     ) {
         this.iaSearchProperties = iaSearchProperties;
-        this.documentChunkRepository = documentChunkRepository;
+                this.equipeRepository = equipeRepository;
+                this.equipeAccessService = equipeAccessService;
         this.objectMapper = objectMapper;
     }
 
@@ -61,7 +68,7 @@ public class IaSearchService {
                 );
             }
 
-            return response.getBody();
+                        return enforceAuthorizedPaths(response.getBody());
 
         } catch (BusinessException ex) {
             throw ex;
@@ -83,39 +90,24 @@ public class IaSearchService {
                 );
             }
 
-            if (request.getDocumentId() == null) {
-                throw new BusinessException(
-                        "Document id is required",
-                        HttpStatus.BAD_REQUEST
-                );
+                        String normalizedFilePath = null;
+                        if (request.getFilePath() != null && !request.getFilePath().isBlank()) {
+                                normalizedFilePath = resolveAuthorizedPath(request.getFilePath());
             }
 
-            List<Integer> chunkIndexes = documentChunkRepository
-                    .findByDocumentIdOrderByChunkIndexAsc(request.getDocumentId())
-                    .stream()
-                    .map(chunk -> chunk.getChunkIndex())
-                    .filter(Objects::nonNull)
-                    .distinct()
-                    .sorted()
-                    .toList();
-
-            if (chunkIndexes.isEmpty()) {
-                throw new BusinessException(
-                        "No chunks found for document id " + request.getDocumentId(),
-                        HttpStatus.NOT_FOUND
-                );
-            }
-
-            IaAskChunksRequestDTO iaRequest = new IaAskChunksRequestDTO(
-                    request.getQuestion(),
-                    request.getDocumentId(),
-                    chunkIndexes
-            );
+                        Map<String, Object> iaRequest = new java.util.HashMap<>();
+                        iaRequest.put("question", request.getQuestion());
+                        if (normalizedFilePath != null) {
+                                iaRequest.put("file_path", normalizedFilePath);
+                        }
+                        if (request.getTopK() != null) {
+                                iaRequest.put("top_k", request.getTopK());
+                        }
 
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
 
-            HttpEntity<IaAskChunksRequestDTO> entity =
+                        HttpEntity<Map<String, Object>> entity =
                     new HttpEntity<>(iaRequest, headers);
 
             var response = restTemplate.postForEntity(
@@ -147,6 +139,21 @@ public class IaSearchService {
         }
 
         JsonNode root = objectMapper.readTree(responseBody);
+
+                IaSearchResponseDTO normalizedResponse = new IaSearchResponseDTO();
+
+                if (root.has("answer")) {
+                        normalizedResponse.setAnswer(root.get("answer").asText(null));
+                }
+
+                if (root.has("sources") && root.get("sources").isArray()) {
+                        List<IaSearchDocumentDTO> sources = objectMapper.convertValue(
+                                        root.get("sources"),
+                                        new TypeReference<>() {}
+                        );
+                        normalizedResponse.setSources(sources == null ? Collections.emptyList() : sources);
+                        return enforceAuthorizedPaths(normalizedResponse);
+                }
 
         List<IaSearchDocumentDTO> documents;
 
@@ -186,15 +193,73 @@ public class IaSearchService {
             );
         }
 
-        IaSearchResponseDTO normalizedResponse =
-                new IaSearchResponseDTO();
-
         normalizedResponse.setDocuments(
                 documents == null
                         ? Collections.emptyList()
                         : documents
         );
 
-        return normalizedResponse;
+                return enforceAuthorizedPaths(normalizedResponse);
     }
+
+        private IaSearchResponseDTO enforceAuthorizedPaths(IaSearchResponseDTO response) {
+                validateDocumentPaths(response.getDocuments());
+                validateDocumentPaths(response.getSources());
+                return response;
+        }
+
+        private void validateDocumentPaths(List<IaSearchDocumentDTO> docs) {
+                if (docs == null || docs.isEmpty()) {
+                        return;
+                }
+
+                for (IaSearchDocumentDTO doc : docs) {
+                        if (doc == null || doc.getArquivoPath() == null || doc.getArquivoPath().isBlank()) {
+                                continue;
+                        }
+
+                        if (!isPathAuthorized(doc.getArquivoPath())) {
+                                throw new BusinessException(
+                                                "Acesso negado: voce nao possui permissao para um ou mais caminhos retornados pela IA",
+                                                HttpStatus.FORBIDDEN
+                                );
+                        }
+                }
+        }
+
+        private boolean isPathAuthorized(String rawPath) {
+                Path normalized = Paths.get(rawPath).normalize().toAbsolutePath();
+                List<Path> allowedBases = getAllowedBasePathsForCurrentUser();
+                for (Path base : allowedBases) {
+                        if (normalized.startsWith(base)) {
+                                return true;
+                        }
+                }
+                return false;
+        }
+
+        private List<Path> getAllowedBasePathsForCurrentUser() {
+                List<Integer> accessibleEquipeIds = equipeAccessService.getAccessibleEquipeIdsForCurrentUser();
+                List<Equipe> accessibleEquipes = equipeRepository.findAllById(accessibleEquipeIds);
+
+                return accessibleEquipes.stream()
+                                .map(Equipe::getCaminhoBase)
+                                .filter(Objects::nonNull)
+                                .filter(path -> !path.isBlank())
+                                .map(path -> Paths.get(path).normalize().toAbsolutePath())
+                                .toList();
+        }
+
+        private String resolveAuthorizedPath(String rawPath) {
+                if (rawPath == null || rawPath.isBlank()) {
+                        throw new BusinessException("File path is required", HttpStatus.BAD_REQUEST);
+                }
+
+                Path normalized = Paths.get(rawPath).normalize().toAbsolutePath();
+                if (!isPathAuthorized(normalized.toString())) {
+                        throw new BusinessException("File path is outside allowed directories for the current user", HttpStatus.FORBIDDEN);
+                }
+
+                return normalized.toString();
+        }
 }

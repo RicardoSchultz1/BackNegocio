@@ -1,6 +1,6 @@
 # Documentacao de Funcoes e Arquitetura - BackNegocio
 
-Data: 2026-04-05
+Data: 2026-06-02
 Base URL local: http://localhost:8081
 
 ## 1. Visao Geral
@@ -13,6 +13,50 @@ Principais capacidades:
 - Gestao de equipes.
 - Gestao hierarquica de pastas (arvore), incluindo mover, excluir logico e restaurar.
 - Upload e gestao de arquivos com armazenamento em Supabase.
+
+## 1.1 Mudancas recentes de regra de negocio
+
+As regras abaixo mudaram em relacao ao comportamento anterior da API:
+
+1. Usuario passou a usar soft delete com campo `ativo`
+- Antes: exclusao fisica ou comportamento sem garantia de inativacao.
+- Agora: `DELETE /usuarios/{id}` marca `ativo = false` e preserva historico.
+- Impacto: usuario inativo deixa de autenticar e de aparecer nas listagens funcionais.
+
+2. Autenticacao e consultas de usuario passaram a considerar somente usuario ativo
+- Antes: token e consultas podiam considerar usuarios inativos/legados.
+- Agora: login e carga do contexto JWT usam `findByEmailAndAtivoTrue`.
+- Impacto: token de usuario inativo nao gera contexto autenticado.
+
+3. Listagens funcionais filtram usuario ativo
+- Antes: respostas podiam incluir usuarios sem filtro de status logico.
+- Agora: consultas de usuarios e funcionarios de equipe aplicam `coalesce(u.ativo, true) = true`.
+- Impacto: endpoints de consulta nao exibem mais usuarios inativos.
+
+4. Regra de acesso HTTP foi alterada
+- Publico (sem JWT): `POST /usuarios/login`, `POST /empresas/create`, `GET /equipes/access`, `PUT /arquivos/{id}/status`.
+- Protegido (com JWT): demais endpoints.
+- Impacto: `POST /usuarios/create` nao esta em `permitAll` e depende de autenticacao no estado atual da aplicacao.
+
+5. Atualizacao de status de arquivo ficou publica e com regra temporaria restritiva
+- Antes: alteracao de status dependia do contexto autenticado.
+- Agora: endpoint e publico e o controller fixa internamente o alvo em `id = 2`.
+- Impacto: na pratica, somente o arquivo de id 2 tem status alterado por essa rota.
+
+6. Sincronizacao de equipes de usuario foi formalizada
+- Antes: associacoes tratadas por adicoes pontuais.
+- Agora: `POST /usuarios/sync-equipes` recebe a lista final e substitui os vinculos do usuario.
+- Impacto: remocoes e adicoes passam a ocorrer em uma unica operacao de sincronizacao.
+
+7. Consulta de equipes acessiveis foi simplificada para o front
+- Antes: `GET /equipes/access` retornava estrutura de `EquipeResponseDTO`.
+- Agora: retorna apenas `id`, `nome` e `caminho`.
+- Impacto: front recebe contrato direto para selecionar equipe e montar operacoes por caminho.
+
+8. Operacoes de pasta passaram a considerar caminho da equipe explicitamente
+- Antes: criacao logica em banco sem validacao obrigatoria do caminho enviado pelo front.
+- Agora: `POST /folders/create` exige `caminhoEquipe`, valida contra o caminho configurado da equipe e cria pasta fisica no filesystem.
+- Impacto: criacao, rename e move mantem estrutura fisica sincronizada dentro do caminho base da equipe.
 
 ## 2. Arquitetura
 
@@ -71,9 +115,10 @@ Servicos:
 
 Regras atuais:
 - Publico (sem token):
-  - POST /usuarios/create
   - POST /usuarios/login
-- [MODIFICADO] PUT /arquivos/{id}/status tambem e publico (sem token).
+  - POST /empresas/create
+  - GET /equipes/access
+  - PUT /arquivos/{id}/status
 - [MODIFICADO] Autenticado (JWT obrigatorio): todos os demais endpoints.
 - Regra de role:
   - POST /usuarios/create-new-worker exige role ADM.
@@ -121,11 +166,14 @@ Responsavel por:
 - Consulta e remocao de equipe.
 
 Regras importantes:
+- Ao criar equipe, o sistema cria a pasta fisica da equipe no caminho base informado e salva o caminho final da equipe.
 - Ao criar equipe, o sistema garante uma pasta raiz (root) para organizacao de arquivos.
 - Endpoint `GET /equipes/access` aplica regra de acesso por equipe:
   - Usuario comum: somente equipes vinculadas diretamente.
   - ADM da empresa: todas as equipes das empresas em que e administrador (`empresa.idAdm = usuario.id`).
+- [MODIFICADO] `GET /equipes/access` retorna contrato reduzido com `id`, `nome` e `caminho`.
 - [ADICIONADO] Endpoint `GET /equipes/{id}/funcionarios` retorna nomes de funcionarios da equipe em `EquipeFuncionariosResponseDTO`.
+- [MODIFICADO] `GET /equipes/{id}/funcionarios` considera apenas usuarios ativos (`ativo = true`).
 - [ADICIONADO] Endpoint `PUT /equipes/{id}` atualiza `nomeEmpresa` e sincroniza automaticamente o nome da pasta root da equipe.
 
 ### 4.4 Folders (Pastas)
@@ -145,7 +193,12 @@ Regras importantes:
 - Nao permite nomes duplicados no mesmo parent/equipe para itens ativos.
 - Nao permite mover pasta para dentro da propria subarvore.
 - Exclusao e restauracao propagam para arquivos na subarvore.
+- [MODIFICADO] `POST /folders/create` exige `caminhoEquipe` enviado pelo front.
 - Na criacao de pasta filha, a equipe e inferida automaticamente pela pasta pai (nao precisa enviar equipeId).
+- O caminho enviado em `caminhoEquipe` e validado contra o caminho configurado da equipe.
+- A criacao da pasta e refletida fisicamente no filesystem dentro do caminho da equipe.
+- Renomear (`PUT /folders/{id}`) renomeia/move a pasta fisica correspondente.
+- Mover (`POST /folders/move`) move a pasta fisica para o novo parent no filesystem.
 - Acesso por equipe e validado com base no usuario autenticado, com heranca para ADM da empresa.
 - Endpoint `GET /folders/roots` retorna roots considerando a mesma regra de acesso (vinculo direto + heranca de ADM da empresa).
 
@@ -155,7 +208,7 @@ Responsavel por:
 - Upload de arquivo para Supabase.
 - Consulta por id.
 - Listagem por pasta.
-- Download de arquivo (`/arquivos/download/{id}`).
+- Download de arquivo (`/arquivos/download?path=...`).
 - Exclusao logica e restauracao.
 - [ADICIONADO] Atualizacao de status do documento (`PUT /arquivos/{id}/status`).
 
@@ -165,7 +218,7 @@ Regras importantes:
 - Nao permite restaurar arquivo quando a pasta pai esta deletada.
 - Acesso por equipe e validado com base no usuario autenticado.
 - [MODIFICADO] Excecao: `PUT /arquivos/{id}/status` e endpoint publico (sem JWT).
-- [ADICIONADO] Regra de negocio temporaria: apenas o arquivo com id 2 pode ter status alterado.
+- [MODIFICADO] Regra de negocio temporaria atual: o controller fixa o alvo em `id = 2`, portanto a alteracao efetiva ocorre sempre no arquivo de id 2.
 
 ### 4.6 Busca IA
 
@@ -278,7 +331,7 @@ Folders:
 - POST /folders/create
 - GET /folders/{id}
 - GET /folders/tree/{folderId}
-- GET /folders/content/{folderId}
+- POST /folders/content
 - [ADICIONADO] PUT /folders/{id}
 - DELETE /folders/{id}
 - POST /folders/restore/{id}
@@ -288,7 +341,7 @@ Arquivos:
 - POST /arquivos/upload
 - GET /arquivos/{id}
 - GET /arquivos/by-folder/{folderId}
-- GET /arquivos/download/{id}
+- GET /arquivos/download
 - DELETE /arquivos/{id}
 - POST /arquivos/restore/{id}
 - [ADICIONADO] PUT /arquivos/{id}/status

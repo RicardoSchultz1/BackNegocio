@@ -14,4 +14,6 @@ public class EquipeUpdateDTO {
 
     @NotBlank
     private String nomeEmpresa;
+
+    private String caminhoBase;
 }

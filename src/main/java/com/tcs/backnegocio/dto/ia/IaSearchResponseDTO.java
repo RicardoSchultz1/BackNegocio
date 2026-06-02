@@ -8,5 +8,7 @@ import java.util.List;
 @Data
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class IaSearchResponseDTO {
+    private String answer;
+    private List<IaSearchDocumentDTO> sources;
     private List<IaSearchDocumentDTO> documents;
 }

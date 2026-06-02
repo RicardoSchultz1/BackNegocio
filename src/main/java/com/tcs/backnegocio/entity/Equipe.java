@@ -44,6 +44,9 @@ public class Equipe {
     @Column(name = "id_user")
     private Integer idUser;
 
+    @Column(name = "caminho_base", length = 500)
+    private String caminhoBase;
+
     @JsonBackReference
     @ManyToOne
     @JoinColumn(name = "id_empresa")

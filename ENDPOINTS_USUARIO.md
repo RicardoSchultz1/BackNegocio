@@ -2,14 +2,45 @@
 
 Base URL (local): `http://localhost:8081`
 
+## Mudancas de regra de negocio (Jun/2026)
+
+1. Soft delete de usuario
+- `DELETE /usuarios/{id}` nao remove fisicamente: marca `ativo = false`.
+- Efeito: usuario inativo nao autentica e nao aparece em listagens funcionais.
+
+2. Login/JWT com filtro de usuario ativo
+- Login usa busca por usuario ativo.
+- Filtro JWT ignora usuario inexistente ou inativo ao montar contexto de seguranca.
+
+3. Filtro de ativos em listagens de pessoas
+- `GET /usuarios/all` retorna apenas usuarios ativos.
+- `GET /equipes/{id}/funcionarios` retorna apenas usuarios ativos vinculados a equipe.
+
+4. Mudanca de endpoints publicos
+- Publicos: `POST /usuarios/login`, `POST /empresas/create`, `GET /equipes/access`, `PUT /arquivos/{id}/status`.
+- Os demais endpoints exigem JWT no estado atual da API.
+
+5. Regra temporaria na alteracao de status
+- `PUT /arquivos/{id}/status` e publico.
+- Regra atual de implementacao: a operacao e forçada para `arquivoId = 2` no controller.
+
+6. Contrato de equipes acessiveis para selecao no front
+- `GET /equipes/access` retorna somente `id`, `nome` e `caminho`.
+
+7. Criacao e manutencao fisica de pastas por caminho de equipe
+- `POST /folders/create` exige `caminhoEquipe`.
+- O caminho enviado deve corresponder ao caminho configurado da equipe.
+- Criacao, rename e move de pasta sincronizam filesystem dentro do caminho da equipe.
+
 ## Autenticacao e autorizacao
 
 - Publicos (sem token):
-  - `POST /usuarios/create`
   - `POST /usuarios/login`
-  - [MODIFICADO] `PUT /arquivos/{id}/status`
+  - `POST /empresas/create`
+  - `GET /equipes/access`
+  - `PUT /arquivos/{id}/status`
 - Protegidos (exigem JWT):
-  - [MODIFICADO] Todos os demais endpoints, exceto `PUT /arquivos/{id}/status`
+  - Todos os demais endpoints
 - Restricao por role:
   - `POST /usuarios/create-new-worker` exige `ROLE_ADM` (`@PreAuthorize("hasRole('ADM')")`)
   - `POST /usuarios/add-to-equipe` exige `ROLE_ADM` (`@PreAuthorize("hasRole('ADM')")`)
@@ -102,10 +133,14 @@ Base URL (local): `http://localhost:8081`
   - Response: `200 OK` com `EquipeResponseDTO`
 
 - `GET /equipes/access`
-  - Response: `200 OK` com `List<EquipeResponseDTO>`
+  - Response: `200 OK` com `List<EquipeAccessResponseDTO>`
   - Regra:
     - Usuario comum: retorna equipes em que possui vinculo direto.
     - ADM da empresa: retorna todas as equipes das empresas em que e administrador (`empresa.idAdm = usuario.id`).
+  - Campos de resposta por item:
+    - `id`
+    - `nome`
+    - `caminho`
 
 - [ADICIONADO] `GET /equipes/{id}/funcionarios`
   - Path param: `id` numerico (`{id:\d+}`)
@@ -127,9 +162,12 @@ Base URL (local): `http://localhost:8081`
 - `POST /folders/create`
   - Body: `FolderCreateDTO`
   - Regra:
+    - `caminhoEquipe` e obrigatorio.
     - Se `parentId` for informado (pasta filha), `equipeId` e opcional e sera inferido da pasta pai.
     - Se `parentId` nao for informado (pasta de primeiro nivel), `equipeId` e obrigatorio.
     - Se ambos forem informados e divergirem, retorna `400 Bad Request`.
+    - `caminhoEquipe` deve ser igual ao caminho configurado da equipe.
+    - A pasta e criada fisicamente dentro do caminho da equipe.
   - Response: `201 Created` com `FolderResponseDTO`
 
 - `GET /folders/{id}`
@@ -148,6 +186,7 @@ Base URL (local): `http://localhost:8081`
   - Path param: `id` numerico (`{id:\d+}`)
   - Body: `FolderUpdateDTO`
   - Regra: valida duplicidade de nome no mesmo parent/equipe
+  - Regra: renomeia/move pasta fisica correspondente no filesystem
   - Response: `200 OK` com `FolderResponseDTO`
 
 - `DELETE /folders/{id}`
@@ -160,6 +199,7 @@ Base URL (local): `http://localhost:8081`
 
 - `POST /folders/move`
   - Body: `FolderMoveDTO`
+  - Regra: move pasta fisica correspondente para o novo parent
   - Response: `200 OK` com `FolderResponseDTO`
 
 ## Arquivos (`/arquivos`)
@@ -179,8 +219,8 @@ Base URL (local): `http://localhost:8081`
   - Path param: `folderId`
   - Response: `200 OK` com `List<ArquivoResponseDTO>`
 
-- `GET /arquivos/download/{id}`
-  - Path param: `id`
+- `GET /arquivos/download`
+  - Query param: `path`
   - Response: `200 OK` com binario do arquivo (`Content-Disposition: attachment`)
 
 - `DELETE /arquivos/{id}`
@@ -201,7 +241,7 @@ Base URL (local): `http://localhost:8081`
     }
     ```
   - [MODIFICADO] Endpoint publico (nao exige JWT)
-  - Regra de negocio atual: somente `arquivoId = 2` pode ter status alterado
+  - [MODIFICADO] Regra de negocio atual: controller fixa o alvo em `arquivoId = 2`
   - Response: `200 OK` com `ArquivoResponseDTO`
 
 ## Busca IA (`/ia`)
@@ -241,11 +281,12 @@ Base URL (local): `http://localhost:8081`
 ## Exemplos rapidos
 
 - Login (publico): `POST http://localhost:8081/usuarios/login`
-- Criacao de usuario (publico): `POST http://localhost:8081/usuarios/create`
+- Criacao de usuario (protegido): `POST http://localhost:8081/usuarios/create`
 - Listar usuarios (protegido): `GET http://localhost:8081/usuarios/all`
 - [ADICIONADO] Atualizar usuario (protegido): `PUT http://localhost:8081/usuarios/{id}`
+- Equipes acessiveis (publico): `GET http://localhost:8081/equipes/access`
 - Upload de arquivo (protegido): `POST http://localhost:8081/arquivos/upload`
-- Download de arquivo (protegido): `GET http://localhost:8081/arquivos/download/{id}`
+- Download de arquivo (protegido): `GET http://localhost:8081/arquivos/download?path=<caminho_absoluto>`
 - [ADICIONADO] Alterar status de arquivo (publico): `PUT http://localhost:8081/arquivos/2/status`
 - [ADICIONADO] Buscar com IA (protegido): `POST http://localhost:8081/ia/search`
 
@@ -373,9 +414,8 @@ POST `/equipes/create` (request):
 ```json
 {
   "nomeEmpresa": "Equipe Financeiro",
-  "idAdm": 7,
   "idUser": 10,
-  "idEmpresa": 1
+  "caminhoBase": "C:/Users/Ricardo/Downloads/EquipesTCS"
 }
 ```
 
@@ -386,8 +426,20 @@ GET `/equipes/3` (response):
   "nomeEmpresa": "Equipe Financeiro",
   "idAdm": 7,
   "idUser": 10,
-  "idEmpresa": 1
+  "idEmpresa": 1,
+  "caminhoBase": "C:/Users/Ricardo/Downloads/EquipesTCS/Equipe Financeiro"
 }
+```
+
+GET `/equipes/access` (response):
+```json
+[
+  {
+    "id": 3,
+    "nome": "Equipe Financeiro",
+    "caminho": "C:/Users/Ricardo/Downloads/EquipesTCS/Equipe Financeiro"
+  }
+]
 ```
 
 ### Folders
@@ -396,7 +448,8 @@ POST `/folders/create` (request):
 ```json
 {
   "nome": "Contratos",
-  "parentId": 1
+  "parentId": 1,
+  "caminhoEquipe": "C:/Users/Ricardo/Downloads/EquipesTCS/Equipe Financeiro"
 }
 ```
 
@@ -421,30 +474,26 @@ POST `/folders/move` (request):
 }
 ```
 
-GET `/folders/content/1` (response):
+POST `/folders/content` (request):
 ```json
 {
-  "pasta": {
-    "id": 1,
-    "nome": "ROOT",
-    "parentId": null,
-    "equipeId": 2,
-    "isRoot": true,
-    "deleted": false,
-    "dataCriacao": "2026-04-05T18:00:00"
-  },
+  "path": "C:/Users/Ricardo/Downloads/EquipesTCS/Comercial"
+}
+```
+
+POST `/folders/content` (response):
+```json
+{
+  "path": "C:/Users/Ricardo/Downloads/EquipesTCS/Comercial",
   "subpastas": [
     {
-      "id": 5,
       "nome": "Contratos",
-      "parentId": 1,
-      "equipeId": 2,
-      "isRoot": false,
-      "deleted": false,
-      "dataCriacao": "2026-04-05T18:20:10"
+      "path": "C:/Users/Ricardo/Downloads/EquipesTCS/Comercial/Contratos"
     }
   ],
-  "arquivos": []
+  "arquivos": [],
+  "quantidadePastas": 1,
+  "quantidadeArquivos": 0
 }
 ```
 
@@ -506,7 +555,7 @@ GET `/arquivos/by-folder/5` (response):
 ]
 ```
 
-GET `/arquivos/download/1` (response):
+GET `/arquivos/download?path=C:/Users/Ricardo/Downloads/EquipesTCS/Equipe%20Financeiro/Contratos/contrato.pdf` (response):
 - Retorna binario do arquivo
 - Headers principais:
   - `Content-Type`: tipo do arquivo (ex.: `application/pdf`)

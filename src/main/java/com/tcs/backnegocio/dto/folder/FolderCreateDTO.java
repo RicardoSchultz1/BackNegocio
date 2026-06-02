@@ -18,6 +18,9 @@ public class FolderCreateDTO {
     private Integer parentId;
 
     private Integer equipeId;
+
+    @NotBlank
+    private String caminhoEquipe;
     
     private Boolean isRoot;
 

@@ -1,9 +1,11 @@
 package com.tcs.backnegocio.service;
 
 import com.tcs.backnegocio.dto.arquivo.ArquivoResponseDTO;
+import com.tcs.backnegocio.dto.folder.ExternalFolderListResponseDTO;
 import com.tcs.backnegocio.dto.folder.FolderCreateDTO;
 import com.tcs.backnegocio.dto.folder.FolderContentDTO;
 import com.tcs.backnegocio.dto.folder.FolderMoveDTO;
+import com.tcs.backnegocio.dto.folder.PathNameItemDTO;
 import com.tcs.backnegocio.dto.folder.FolderResponseDTO;
 import com.tcs.backnegocio.dto.folder.FolderSummaryDTO;
 import com.tcs.backnegocio.dto.folder.FolderTreeNodeDTO;
@@ -18,26 +20,42 @@ import com.tcs.backnegocio.repository.EquipeRepository;
 import com.tcs.backnegocio.repository.FolderFlatProjection;
 import com.tcs.backnegocio.repository.FolderRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.client.RestTemplate;
 
+import java.io.IOException;
 import java.time.LocalDateTime;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.util.Comparator;
+import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Objects;
 
 @Service
 @RequiredArgsConstructor
 public class FolderService {
 
     private static final String ROOT_NAME = "ROOT";
+    private final RestTemplate restTemplate = new RestTemplate();
 
     private final FolderRepository folderRepository;
     private final EquipeRepository equipeRepository;
     private final ArquivoRepository arquivoRepository;
     private final EquipeAccessService equipeAccessService;
+
+    @Value("${folder.list.url:http://127.0.0.1:8000/listar}")
+    private String folderListUrl;
 
     @Transactional
     public FolderResponseDTO create(FolderCreateDTO dto) {
@@ -51,6 +69,9 @@ public class FolderService {
 
         Equipe equipe = equipeRepository.findById(equipeId)
                 .orElseThrow(() -> new ResourceNotFoundException("Equipe not found with id: " + equipeId));
+
+        validateProvidedTeamPath(equipe, dto.getCaminhoEquipe());
+        ensurePhysicalFolderExists(equipe, parent, dto.getNome());
 
         Folder folder = Folder.builder()
                 .nome(dto.getNome())
@@ -74,6 +95,8 @@ public class FolderService {
 
         Equipe equipe = equipeRepository.findById(equipeId)
                 .orElseThrow(() -> new ResourceNotFoundException("Equipe not found with id: " + equipeId));
+
+        ensureTeamBasePathExists(equipe);
 
         String rootName = (nome == null || nome.isBlank()) ? ROOT_NAME : nome;
 
@@ -109,6 +132,8 @@ public class FolderService {
     public FolderResponseDTO update(Integer id, FolderUpdateDTO dto) {
         Folder folder = getActiveFolderOrThrow(id);
 
+        String oldNome = folder.getNome();
+
         Integer parentId = folder.getParent() != null ? folder.getParent().getId() : null;
         if (folderRepository.existsActiveByNameAndParentAndEquipe(
                 dto.getNome(),
@@ -116,6 +141,10 @@ public class FolderService {
                 folder.getEquipe().getId())
                 && !dto.getNome().equals(folder.getNome())) {
             throw new BusinessException("Folder name already exists in this parent", HttpStatus.CONFLICT);
+        }
+
+        if (!dto.getNome().equals(oldNome) && !Boolean.TRUE.equals(folder.getIsRoot())) {
+            movePhysicalFolder(folder, folder.getParent(), dto.getNome());
         }
 
         folder.setNome(dto.getNome());
@@ -178,27 +207,38 @@ public class FolderService {
         return rootNode;
     }
 
-        public FolderContentDTO findContent(Integer folderId) {
-        Folder folder = getActiveFolderOrThrow(folderId);
+    public FolderContentDTO findContentByPath(String path) {
+        String normalizedPath = resolveAuthorizedPath(path);
 
-        List<FolderResponseDTO> subpastas = folderRepository.findByParentIdAndDeletedFalse(folderId)
-            .stream()
-            .map(this::toResponse)
-            .sorted(Comparator.comparing(FolderResponseDTO::getNome))
-            .toList();
+        try {
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
 
-        List<ArquivoResponseDTO> arquivos = arquivoRepository.findByFolderIdAndDeletedFalse(folderId)
-            .stream()
-            .map(this::toArquivoResponse)
-            .sorted(Comparator.comparing(ArquivoResponseDTO::getNome))
-            .toList();
+            HttpEntity<Map<String, String>> entity = new HttpEntity<>(Map.of("path", normalizedPath), headers);
 
-        return FolderContentDTO.builder()
-            .pasta(toResponse(folder))
-            .subpastas(subpastas)
-            .arquivos(arquivos)
-            .build();
+            var response = restTemplate.postForEntity(folderListUrl, entity, ExternalFolderListResponseDTO.class);
+
+            ExternalFolderListResponseDTO body = response.getBody();
+            if (body == null) {
+                throw new BusinessException("External folder API returned empty response", HttpStatus.BAD_GATEWAY);
+            }
+
+            List<PathNameItemDTO> pastas = Objects.requireNonNullElse(body.getPastas(), List.of());
+            List<PathNameItemDTO> arquivos = Objects.requireNonNullElse(body.getArquivos(), List.of());
+
+            return FolderContentDTO.builder()
+                .path(Objects.requireNonNullElse(body.getPath(), normalizedPath))
+                .subpastas(pastas)
+                .arquivos(arquivos)
+                .quantidadePastas(body.getQuantidadePastas() != null ? body.getQuantidadePastas() : pastas.size())
+                .quantidadeArquivos(body.getQuantidadeArquivos() != null ? body.getQuantidadeArquivos() : arquivos.size())
+                .build();
+        } catch (BusinessException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new BusinessException("Failed to list folder content from external API: " + ex.getMessage(), HttpStatus.BAD_GATEWAY);
         }
+    }
 
     @Transactional
     public void softDelete(Integer id) {
@@ -269,6 +309,8 @@ public class FolderService {
             throw new BusinessException("Folder name already exists in destination", HttpStatus.CONFLICT);
         }
 
+        movePhysicalFolder(folder, newParent, folder.getNome());
+
         folder.setParent(newParent);
         return toResponse(folderRepository.save(folder));
     }
@@ -282,9 +324,15 @@ public class FolderService {
     @Transactional
     public Folder ensureRootFolderInternal(Integer equipeId) {
         return folderRepository.findRootByEquipeId(equipeId)
-                .orElseGet(() -> {
+            .map(root -> {
+                ensureTeamBasePathExists(root.getEquipe());
+                return root;
+            })
+            .orElseGet(() -> {
                     Equipe equipe = equipeRepository.findById(equipeId)
                             .orElseThrow(() -> new ResourceNotFoundException("Equipe not found with id: " + equipeId));
+
+                ensureTeamBasePathExists(equipe);
 
                     Folder root = Folder.builder()
                             .nome(equipe.getNomeEmpresa())
@@ -330,6 +378,111 @@ public class FolderService {
                 .orElseThrow(() -> new ResourceNotFoundException("Active folder not found with id: " + id));
         equipeAccessService.validateCurrentUserAccess(folder.getEquipe().getId());
         return folder;
+    }
+
+    private String resolveAuthorizedPath(String rawPath) {
+        if (rawPath == null || rawPath.isBlank()) {
+            throw new BusinessException("path is required", HttpStatus.BAD_REQUEST);
+        }
+
+        Path normalized = Paths.get(rawPath).normalize().toAbsolutePath();
+        List<Integer> accessibleEquipeIds = equipeAccessService.getAccessibleEquipeIdsForCurrentUser();
+        List<Equipe> accessibleEquipes = equipeRepository.findAllById(accessibleEquipeIds);
+
+        for (Equipe equipe : accessibleEquipes) {
+            if (equipe.getCaminhoBase() == null || equipe.getCaminhoBase().isBlank()) {
+                continue;
+            }
+
+            Path base = Paths.get(equipe.getCaminhoBase()).normalize().toAbsolutePath();
+            if (normalized.startsWith(base)) {
+                return normalized.toString();
+            }
+        }
+
+        throw new BusinessException("Path is outside allowed directories for the current user", HttpStatus.FORBIDDEN);
+    }
+
+    private void validateProvidedTeamPath(Equipe equipe, String providedPath) {
+        Path expected = getNormalizedTeamBasePath(equipe);
+        Path provided = getNormalizedAbsolutePath(providedPath, "Caminho da equipe informado e invalido");
+
+        if (!expected.equals(provided)) {
+            throw new BusinessException("Caminho da equipe informado nao corresponde ao caminho configurado para a equipe", HttpStatus.BAD_REQUEST);
+        }
+    }
+
+    private void ensurePhysicalFolderExists(Equipe equipe, Folder parent, String folderName) {
+        Path targetPath = buildPhysicalPath(equipe, parent, folderName);
+        try {
+            Files.createDirectories(targetPath);
+        } catch (IOException ex) {
+            throw new BusinessException("Nao foi possivel criar pasta fisica: " + ex.getMessage(), HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+    }
+
+    private void ensureTeamBasePathExists(Equipe equipe) {
+        Path basePath = getNormalizedTeamBasePath(equipe);
+        try {
+            Files.createDirectories(basePath);
+        } catch (IOException ex) {
+            throw new BusinessException("Nao foi possivel preparar caminho base da equipe: " + ex.getMessage(), HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+    }
+
+    private void movePhysicalFolder(Folder folder, Folder destinationParent, String destinationName) {
+        Path sourcePath = buildPhysicalPath(folder.getEquipe(), folder.getParent(), folder.getNome());
+        Path targetPath = buildPhysicalPath(folder.getEquipe(), destinationParent, destinationName);
+
+        if (sourcePath.equals(targetPath)) {
+            return;
+        }
+
+        try {
+            Files.createDirectories(targetPath.getParent());
+            Files.move(sourcePath, targetPath);
+        } catch (IOException ex) {
+            throw new BusinessException("Nao foi possivel mover pasta fisica: " + ex.getMessage(), HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+    }
+
+    private Path buildPhysicalPath(Equipe equipe, Folder parent, String folderName) {
+        Path basePath = getNormalizedTeamBasePath(equipe);
+        Path resolved = basePath;
+
+        ArrayDeque<String> segments = new ArrayDeque<>();
+        Folder current = parent;
+        while (current != null && !Boolean.TRUE.equals(current.getIsRoot())) {
+            segments.push(current.getNome());
+            current = current.getParent();
+        }
+
+        while (!segments.isEmpty()) {
+            resolved = resolved.resolve(segments.pop());
+        }
+
+        resolved = resolved.resolve(folderName).normalize().toAbsolutePath();
+        if (!resolved.startsWith(basePath)) {
+            throw new BusinessException("Nome da pasta gera caminho invalido", HttpStatus.BAD_REQUEST);
+        }
+
+        return resolved;
+    }
+
+    private Path getNormalizedTeamBasePath(Equipe equipe) {
+        if (equipe.getCaminhoBase() == null || equipe.getCaminhoBase().isBlank()) {
+            throw new BusinessException("Equipe nao possui caminho base configurado", HttpStatus.BAD_REQUEST);
+        }
+
+        return getNormalizedAbsolutePath(equipe.getCaminhoBase(), "Caminho base da equipe e invalido");
+    }
+
+    private Path getNormalizedAbsolutePath(String rawPath, String invalidMessage) {
+        try {
+            return Paths.get(rawPath).normalize().toAbsolutePath();
+        } catch (InvalidPathException ex) {
+            throw new BusinessException(invalidMessage + ": " + ex.getMessage(), HttpStatus.BAD_REQUEST);
+        }
     }
 
     private FolderResponseDTO toResponse(Folder folder) {
