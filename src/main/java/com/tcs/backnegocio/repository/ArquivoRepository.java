@@ -15,6 +15,8 @@ public interface ArquivoRepository extends JpaRepository<Arquivo, Integer> {
 
     Optional<Arquivo> findByIdAndDeletedFalse(Integer id);
 
+    Optional<Arquivo> findByPathAndDeletedFalse(String path);
+
     List<Arquivo> findByFolderIdAndDeletedFalse(Integer folderId);
 
     @Query(value = """

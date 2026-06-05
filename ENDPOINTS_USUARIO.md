@@ -32,6 +32,9 @@ Base URL (local): `http://localhost:8081`
 - O caminho enviado deve corresponder ao caminho configurado da equipe.
 - Criacao, rename e move de pasta sincronizam filesystem dentro do caminho da equipe.
 
+8. Consulta de arquivo por caminho
+- `GET /arquivos/by-path?path=...` retorna os metadados do arquivo a partir do caminho completo.
+
 ## Autenticacao e autorizacao
 
 - Publicos (sem token):
@@ -168,6 +171,7 @@ Base URL (local): `http://localhost:8081`
     - Se ambos forem informados e divergirem, retorna `400 Bad Request`.
     - `caminhoEquipe` deve ser igual ao caminho configurado da equipe.
     - A pasta e criada fisicamente dentro do caminho da equipe.
+    - A operacao principal acontece no filesystem; a validacao continua sendo feita pela equipe dona do path.
   - Response: `201 Created` com `FolderResponseDTO`
 
 - `GET /folders/{id}`
@@ -186,20 +190,22 @@ Base URL (local): `http://localhost:8081`
   - Path param: `id` numerico (`{id:\d+}`)
   - Body: `FolderUpdateDTO`
   - Regra: valida duplicidade de nome no mesmo parent/equipe
-  - Regra: renomeia/move pasta fisica correspondente no filesystem
+  - Regra: renomeia a pasta fisica correspondente no filesystem
   - Response: `200 OK` com `FolderResponseDTO`
 
 - `DELETE /folders/{id}`
   - Path param: `id`
+  - [MODIFICADO] A exclusao fisica ocorre no disco; o backend move a pasta para area de trash interna
   - Response: `204 No Content` (soft delete)
 
 - `POST /folders/restore/{id}`
   - Path param: `id`
+  - [MODIFICADO] A restauracao devolve a pasta do trash interno para o caminho original
   - Response: `200 OK`
 
 - `POST /folders/move`
   - Body: `FolderMoveDTO`
-  - Regra: move pasta fisica correspondente para o novo parent
+  - Regra: move a pasta fisica correspondente para o novo parent no filesystem
   - Response: `200 OK` com `FolderResponseDTO`
 
 ## Arquivos (`/arquivos`)
@@ -215,6 +221,10 @@ Base URL (local): `http://localhost:8081`
   - Path param: `id`
   - Response: `200 OK` com `ArquivoResponseDTO`
 
+- [ADICIONADO] `GET /arquivos/by-path`
+  - Query param: `path`
+  - Response: `200 OK` com `ArquivoResponseDTO`
+
 - `GET /arquivos/by-folder/{folderId}`
   - Path param: `folderId`
   - Response: `200 OK` com `List<ArquivoResponseDTO>`
@@ -225,6 +235,7 @@ Base URL (local): `http://localhost:8081`
 
 - `DELETE /arquivos/{id}`
   - Path param: `id`
+  - [MODIFICADO] A exclusao fisica ocorre no disco; o backend resolve o path do arquivo e move para area de trash interna
   - Response: `204 No Content` (soft delete)
 
 - `POST /arquivos/restore/{id}`

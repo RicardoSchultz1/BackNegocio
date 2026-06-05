@@ -15,13 +15,9 @@ public class FolderCreateDTO {
     @NotBlank
     private String nome;
 
-    private Integer parentId;
-
-    private Integer equipeId;
+    private String parentPath;
 
     @NotBlank
     private String caminhoEquipe;
-    
-    private Boolean isRoot;
 
 }

@@ -13,8 +13,8 @@ import lombok.NoArgsConstructor;
 public class FolderMoveDTO {
 
     @NotNull
-    private Integer folderId;
+    private String folderPath;
 
     @NotNull
-    private Integer newParentId;
+    private String newParentPath;
 }

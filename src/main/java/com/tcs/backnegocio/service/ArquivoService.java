@@ -23,8 +23,11 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Locale;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.List;
@@ -71,6 +74,16 @@ public class ArquivoService {
         return toResponse(arquivo);
     }
 
+    public ArquivoResponseDTO findByPath(String path) {
+        ResolvedPath resolvedPath = resolveAuthorizedPath(path);
+
+        Arquivo arquivo = arquivoRepository.findByPathAndDeletedFalse(resolvedPath.normalizedPath())
+                .orElseThrow(() -> new ResourceNotFoundException("Active file not found with path: " + resolvedPath.normalizedPath()));
+
+        equipeAccessService.validateCurrentUserAccess(arquivo.getFolder().getEquipe().getId());
+        return toResponse(arquivo);
+    }
+
     public ArquivoDownloadDTO downloadByPath(String path) {
         ResolvedPath resolvedPath = resolveAuthorizedPath(path);
 
@@ -95,36 +108,58 @@ public class ArquivoService {
                 .toList();
     }
 
+    public List<ArquivoResponseDTO> findByFolderPath(String path) {
+        Folder folder = resolveFolderByPath(path);
+        return findByFolder(folder.getId());
+    }
+
     @Transactional
     public void softDelete(Integer id) {
         Arquivo arquivo = getArquivoOrThrowWithAccess(id);
 
-        if (Boolean.TRUE.equals(arquivo.getDeleted())) {
-            throw new BusinessException("File is already deleted");
-        }
+        Path sourcePath = getAbsoluteFilePath(arquivo);
+        Path trashPath = getTrashFilePath(arquivo, sourcePath.getFileName().toString());
 
-        arquivo.setDeleted(true);
-        arquivoRepository.save(arquivo);
+        try {
+            Files.createDirectories(trashPath.getParent());
+            Files.move(sourcePath, trashPath);
+            Files.writeString(getTrashMetadataPath(arquivo), sourcePath.toString(), StandardCharsets.UTF_8);
+        } catch (IOException ex) {
+            throw new BusinessException("Nao foi possivel excluir o arquivo no disco: " + ex.getMessage(), HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+    }
+
+    @Transactional
+    public void softDeleteByPath(String path) {
+        Arquivo arquivo = getArquivoByPathOrThrowWithAccess(path);
+        softDelete(arquivo.getId());
     }
 
     @Transactional
     public void restore(Integer id) {
         Arquivo arquivo = getArquivoOrThrowWithAccess(id);
 
-        if (!Boolean.TRUE.equals(arquivo.getDeleted())) {
+        Path trashMetadataPath = getTrashMetadataPath(arquivo);
+        if (!Files.exists(trashMetadataPath)) {
             throw new BusinessException("File is not deleted");
         }
 
-        if (Boolean.TRUE.equals(arquivo.getFolder().getDeleted())) {
-            throw new BusinessException("Cannot restore file while folder is deleted");
+        try {
+            String originalPath = Files.readString(trashMetadataPath).trim();
+            Path trashFilePath = getTrashFilePath(arquivo, Paths.get(originalPath).getFileName().toString());
+            Files.createDirectories(Paths.get(originalPath).getParent());
+            Files.move(trashFilePath, Paths.get(originalPath));
+            Files.deleteIfExists(trashMetadataPath);
+            cleanupEmptyParents(trashFilePath.getParent());
+        } catch (IOException ex) {
+            throw new BusinessException("Nao foi possivel restaurar o arquivo no disco: " + ex.getMessage(), HttpStatus.INTERNAL_SERVER_ERROR);
         }
+    }
 
-        if (arquivoRepository.existsActiveByNameAndFolder(arquivo.getNome(), arquivo.getFolder().getId())) {
-            throw new BusinessException("A file with same name already exists in this folder", HttpStatus.CONFLICT);
-        }
-
-        arquivo.setDeleted(false);
-        arquivoRepository.save(arquivo);
+    @Transactional
+    public void restoreByPath(String path) {
+        Arquivo arquivo = getArquivoByPathOrThrowWithAccess(path);
+        restore(arquivo.getId());
     }
 
     @Transactional
@@ -141,6 +176,12 @@ public class ArquivoService {
         arquivo.setStatus(status);
         Arquivo saved = arquivoRepository.save(arquivo);
         return toResponse(saved);
+    }
+
+    @Transactional
+    public ArquivoResponseDTO updateStatus(String path, Integer requestedStatusId) {
+        Arquivo arquivo = getArquivoByPathOrThrowWithAccess(path);
+        return updateStatus(arquivo.getId(), requestedStatusId);
     }
 
     @Transactional
@@ -167,6 +208,12 @@ public class ArquivoService {
         log.info("event=document_job_enqueued documentId={} filePath={}", arquivo.getId(), arquivo.getPath());
     }
 
+    @Transactional
+    public void enqueueForProcessing(String path) {
+        Arquivo arquivo = getArquivoByPathOrThrowWithAccess(path);
+        enqueueForProcessing(arquivo.getId());
+    }
+
     private Folder getActiveFolderOrThrow(Integer folderId) {
         Folder folder = folderRepository.findByIdAndDeletedFalse(folderId)
                 .orElseThrow(() -> new ResourceNotFoundException("Active folder not found with id: " + folderId));
@@ -186,11 +233,116 @@ public class ArquivoService {
                 .orElseThrow(() -> new ResourceNotFoundException("Active file not found with id: " + id));
     }
 
+    private Arquivo getArquivoByPathOrThrowWithAccess(String path) {
+        ResolvedPath resolvedPath = resolveAuthorizedPath(path);
+
+        Arquivo arquivo = arquivoRepository.findByPathAndDeletedFalse(resolvedPath.normalizedPath())
+                .orElseThrow(() -> new ResourceNotFoundException("Active file not found with path: " + resolvedPath.normalizedPath()));
+
+        equipeAccessService.validateCurrentUserAccess(arquivo.getFolder().getEquipe().getId());
+        validatePathBelongsToTeam(arquivo.getPath(), arquivo.getFolder().getEquipe());
+        return arquivo;
+    }
+
+    private Folder resolveFolderByPath(String rawPath) {
+        String normalizedPath = resolveAuthorizedPath(rawPath).normalizedPath();
+        List<Integer> accessibleEquipeIds = equipeAccessService.getAccessibleEquipeIdsForCurrentUser();
+
+        for (Equipe equipe : equipeRepository.findAllById(accessibleEquipeIds)) {
+            Path teamBase = Paths.get(equipe.getCaminhoBase()).normalize().toAbsolutePath();
+            Path absolutePath = Paths.get(normalizedPath).normalize().toAbsolutePath();
+
+            if (!isSameOrChildPath(absolutePath, teamBase)) {
+                continue;
+            }
+
+            Folder root = folderRepository.findRootByEquipeId(equipe.getId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Root folder not found for equipe id: " + equipe.getId()));
+
+            if (absolutePath.equals(teamBase)) {
+                return root;
+            }
+
+            Path relative = teamBase.relativize(absolutePath);
+            Folder current = root;
+            for (Path segment : relative) {
+                String segmentName = segment.toString();
+                Folder next = folderRepository.findByParentIdAndDeletedFalse(current.getId())
+                        .stream()
+                        .filter(child -> child.getNome().equals(segmentName))
+                        .findFirst()
+                        .orElseThrow(() -> new ResourceNotFoundException("Folder not found with path: " + rawPath));
+                current = next;
+            }
+
+            return current;
+        }
+
+        throw new ResourceNotFoundException("Folder not found with path: " + rawPath);
+    }
+
     private Arquivo getArquivoOrThrowWithAccess(Integer id) {
         Arquivo arquivo = arquivoRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("File not found with id: " + id));
         equipeAccessService.validateCurrentUserAccess(arquivo.getFolder().getEquipe().getId());
+        validatePathBelongsToTeam(arquivo.getPath(), arquivo.getFolder().getEquipe());
         return arquivo;
+    }
+
+    private Path getAbsoluteFilePath(Arquivo arquivo) {
+        if (arquivo.getPath() == null || arquivo.getPath().isBlank()) {
+            throw new BusinessException("File path is required", HttpStatus.BAD_REQUEST);
+        }
+
+        Path filePath = Paths.get(arquivo.getPath()).normalize().toAbsolutePath();
+        validatePathBelongsToTeam(filePath.toString(), arquivo.getFolder().getEquipe());
+        return filePath;
+    }
+
+    private Path getTrashRoot(Equipe equipe) {
+        Path base = Paths.get(equipe.getCaminhoBase()).normalize().toAbsolutePath();
+        return base.resolve(".backnegocio-trash/files").normalize().toAbsolutePath();
+    }
+
+    private Path getTrashFilePath(Arquivo arquivo, String fileName) {
+        return getTrashRoot(arquivo.getFolder().getEquipe()).resolve(String.valueOf(arquivo.getId())).resolve(fileName);
+    }
+
+    private Path getTrashMetadataPath(Arquivo arquivo) {
+        return getTrashRoot(arquivo.getFolder().getEquipe()).resolve(String.valueOf(arquivo.getId())).resolve("metadata.txt");
+    }
+
+    private void cleanupEmptyParents(Path directory) {
+        if (directory == null) {
+            return;
+        }
+
+        try {
+            Path current = directory;
+            while (current != null && Files.isDirectory(current)) {
+                try (var entries = Files.list(current)) {
+                    if (entries.findAny().isPresent()) {
+                        break;
+                    }
+                }
+                Files.deleteIfExists(current);
+                current = current.getParent();
+            }
+        } catch (IOException ex) {
+            log.warn("Nao foi possivel limpar diretorios vazios apos restore: {}", ex.getMessage());
+        }
+    }
+
+    private void validatePathBelongsToTeam(String path, Equipe equipe) {
+        if (path == null || path.isBlank()) {
+            throw new BusinessException("Path is required", HttpStatus.BAD_REQUEST);
+        }
+
+        Path normalized = Paths.get(path).normalize().toAbsolutePath();
+        Path base = Paths.get(equipe.getCaminhoBase()).normalize().toAbsolutePath();
+        if (!isSameOrChildPath(normalized, base)) {
+            throw new BusinessException("Path is outside allowed directories for the current user", HttpStatus.FORBIDDEN);
+        }
     }
 
     private ResolvedPath resolveAuthorizedPath(String rawPath) {
@@ -208,12 +360,19 @@ public class ArquivoService {
             }
 
             Path base = Paths.get(equipe.getCaminhoBase()).normalize().toAbsolutePath();
-            if (normalized.startsWith(base)) {
+            if (isSameOrChildPath(normalized, base)) {
                 return new ResolvedPath(normalized.toString(), base.toString());
             }
         }
 
         throw new BusinessException("Path is outside allowed directories for the current user", HttpStatus.FORBIDDEN);
+    }
+
+    private boolean isSameOrChildPath(Path candidate, Path base) {
+        String candidateValue = candidate.normalize().toAbsolutePath().toString().replace('\\', '/').toLowerCase(Locale.ROOT);
+        String baseValue = base.normalize().toAbsolutePath().toString().replace('\\', '/').toLowerCase(Locale.ROOT);
+
+        return candidateValue.equals(baseValue) || candidateValue.startsWith(baseValue + "/");
     }
 
     private record ResolvedPath(String normalizedPath, String caminhoBase) {

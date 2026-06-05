@@ -37,9 +37,9 @@ public class ArquivoController {
         return ResponseEntity.status(HttpStatus.CREATED).body(arquivoService.upload(destinationPath, file));
     }
 
-    @GetMapping("/{id:\\d+}")
-    public ResponseEntity<ArquivoResponseDTO> findById(@PathVariable Integer id) {
-        return ResponseEntity.ok(arquivoService.findById(id));
+    @GetMapping("/by-path")
+    public ResponseEntity<ArquivoResponseDTO> findByPath(@RequestParam("path") String path) {
+        return ResponseEntity.ok(arquivoService.findByPath(path));
     }
 
     @GetMapping("/download")
@@ -58,35 +58,34 @@ public class ArquivoController {
                 .body(arquivo.getConteudo());
     }
 
-    @GetMapping("/by-folder/{folderId:\\d+}")
-    public ResponseEntity<List<ArquivoResponseDTO>> findByFolder(@PathVariable Integer folderId) {
-        return ResponseEntity.ok(arquivoService.findByFolder(folderId));
+    @GetMapping("/by-folder")
+    public ResponseEntity<List<ArquivoResponseDTO>> findByFolder(@RequestParam("path") String path) {
+        return ResponseEntity.ok(arquivoService.findByFolderPath(path));
     }
 
-    @DeleteMapping("/{id:\\d+}")
-    public ResponseEntity<Void> delete(@PathVariable Integer id) {
-        arquivoService.softDelete(id);
+    @DeleteMapping("/by-path")
+    public ResponseEntity<Void> delete(@RequestParam("path") String path) {
+        arquivoService.softDeleteByPath(path);
         return ResponseEntity.noContent().build();
     }
 
-    @PostMapping("/{id:\\d+}/processar")
-    public ResponseEntity<Void> processar(@PathVariable Integer id) {
-        arquivoService.enqueueForProcessing(id);
+    @PostMapping("/by-path/processar")
+    public ResponseEntity<Void> processar(@RequestParam("path") String path) {
+        arquivoService.enqueueForProcessing(path);
         return ResponseEntity.accepted().build();
     }
 
-    @PostMapping("/restore/{id:\\d+}")
-    public ResponseEntity<Void> restore(@PathVariable Integer id) {
-        arquivoService.restore(id);
+    @PostMapping("/restore/by-path")
+    public ResponseEntity<Void> restore(@RequestParam("path") String path) {
+        arquivoService.restoreByPath(path);
         return ResponseEntity.ok().build();
     }
 
-    @PutMapping("/{id:\\d+}/status")
-    public ResponseEntity<ArquivoResponseDTO> updateStatus(@PathVariable Integer id,
+    @PutMapping("/by-path/status")
+    public ResponseEntity<ArquivoResponseDTO> updateStatus(@RequestParam("path") String path,
                                                            @RequestBody ArquivoStatusUpdateRequestDTO dto) {
-        id = 2;
         Integer requestedStatusId = dto != null ? dto.getStatusId() : null;
-        return ResponseEntity.ok(arquivoService.updateStatus(id, requestedStatusId));
+        return ResponseEntity.ok(arquivoService.updateStatus(path, requestedStatusId));
     }
 
 }

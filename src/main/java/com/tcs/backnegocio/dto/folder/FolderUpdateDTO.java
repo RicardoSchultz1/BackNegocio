@@ -13,5 +13,8 @@ import lombok.NoArgsConstructor;
 public class FolderUpdateDTO {
 
     @NotBlank
+    private String path;
+
+    @NotBlank
     private String nome;
 }

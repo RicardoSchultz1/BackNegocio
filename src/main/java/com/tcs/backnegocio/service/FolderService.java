@@ -33,6 +33,7 @@ import java.io.IOException;
 import java.time.LocalDateTime;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.StandardOpenOption;
 import java.util.Comparator;
 import java.util.ArrayDeque;
 import java.util.HashMap;
@@ -59,16 +60,21 @@ public class FolderService {
 
     @Transactional
     public FolderResponseDTO create(FolderCreateDTO dto) {
-        Folder parent = getParentFolderForCreate(dto.getParentId(), dto.getEquipeId());
-        Integer equipeId = parent.getEquipe().getId();
+        Equipe equipe = resolveEquipeByTeamPath(dto.getCaminhoEquipe());
+        Folder parent = dto.getParentPath() == null || dto.getParentPath().isBlank()
+                ? ensureRootFolderInternal(equipe.getId())
+                : resolveFolderByPath(dto.getParentPath());
+
+        if (!parent.getEquipe().getId().equals(equipe.getId())) {
+            throw new BusinessException("Provided parentPath does not belong to the provided team path", HttpStatus.BAD_REQUEST);
+        }
+
+        Integer equipeId = equipe.getId();
         Integer parentId = parent != null ? parent.getId() : null;
 
         if (folderRepository.existsActiveByNameAndParentAndEquipe(dto.getNome(), parentId, equipeId)) {
             throw new BusinessException("Folder name already exists in this parent", HttpStatus.CONFLICT);
         }
-
-        Equipe equipe = equipeRepository.findById(equipeId)
-                .orElseThrow(() -> new ResourceNotFoundException("Equipe not found with id: " + equipeId));
 
         validateProvidedTeamPath(equipe, dto.getCaminhoEquipe());
         ensurePhysicalFolderExists(equipe, parent, dto.getNome());
@@ -100,6 +106,9 @@ public class FolderService {
 
         String rootName = (nome == null || nome.isBlank()) ? ROOT_NAME : nome;
 
+        Path rootPath = buildFolderPath(equipe, null, rootName);
+        createDirectories(rootPath);
+
         Folder root = Folder.builder()
                 .nome(rootName)
                 .parent(null)
@@ -112,8 +121,8 @@ public class FolderService {
         return toResponse(folderRepository.save(root));
     }
 
-    public FolderResponseDTO findById(Integer id) {
-        return toResponse(getActiveFolderOrThrow(id));
+    public FolderResponseDTO findByPath(String path) {
+        return toResponse(resolveFolderByPath(path));
     }
 
     public List<FolderSummaryDTO> findRootFolders() {
@@ -151,15 +160,15 @@ public class FolderService {
         return toResponse(folderRepository.save(folder));
     }
 
-    public FolderTreeNodeDTO findTree(Integer folderId) {
-        getActiveFolderOrThrow(folderId);
+    public FolderTreeNodeDTO findTreeByPath(String path) {
+        Folder folder = resolveFolderByPath(path);
 
-        List<FolderFlatProjection> folders = folderRepository.findActiveTree(folderId);
+        List<FolderFlatProjection> folders = folderRepository.findActiveTree(folder.getId());
         if (folders.isEmpty()) {
-            throw new ResourceNotFoundException("Folder tree not found for folder id: " + folderId);
+            throw new ResourceNotFoundException("Folder tree not found for path: " + path);
         }
 
-        List<Arquivo> arquivos = arquivoRepository.findAllActiveInFolderTree(folderId);
+        List<Arquivo> arquivos = arquivoRepository.findAllActiveInFolderTree(folder.getId());
 
         Map<Integer, FolderTreeNodeDTO> nodeById = new HashMap<>();
         FolderTreeNodeDTO rootNode = null;
@@ -176,7 +185,7 @@ public class FolderService {
 
         for (FolderTreeNodeDTO node : nodeById.values()) {
             if (node.getParentId() == null) {
-                if (node.getId().equals(folderId)) {
+                if (node.getId().equals(folder.getId())) {
                     rootNode = node;
                 }
                 continue;
@@ -187,13 +196,13 @@ public class FolderService {
                 parent.getSubfolders().add(node);
             }
 
-            if (node.getId().equals(folderId)) {
+            if (node.getId().equals(folder.getId())) {
                 rootNode = node;
             }
         }
 
         if (rootNode == null) {
-            rootNode = nodeById.get(folderId);
+            rootNode = nodeById.get(folder.getId());
         }
 
         for (Arquivo arquivo : arquivos) {
@@ -243,7 +252,7 @@ public class FolderService {
     @Transactional
     public void softDelete(Integer id) {
         Folder folder = folderRepository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Folder not found with id: " + id));
+            .orElseThrow(() -> new ResourceNotFoundException("Folder not found with id: " + id));
 
         if (Boolean.TRUE.equals(folder.getIsRoot())) {
             throw new BusinessException("Root folder cannot be deleted", HttpStatus.BAD_REQUEST);
@@ -251,6 +260,19 @@ public class FolderService {
 
         if (Boolean.TRUE.equals(folder.getDeleted())) {
             throw new BusinessException("Folder is already deleted");
+        }
+
+        Path sourcePath = buildFolderPath(folder.getEquipe(), folder.getParent(), folder.getNome());
+        Path trashPath = getFolderTrashPath(folder);
+
+        try {
+            createDirectories(trashPath.getParent());
+            Files.move(sourcePath, trashPath);
+            Path metadataPath = getFolderTrashMetadataPath(folder);
+            createDirectories(metadataPath.getParent());
+            Files.writeString(metadataPath, sourcePath.toString(), StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+        } catch (IOException ex) {
+            throw new BusinessException("Nao foi possivel excluir a pasta no disco: " + ex.getMessage(), HttpStatus.INTERNAL_SERVER_ERROR);
         }
 
         folderRepository.markSubtreeDeleted(id, true);
@@ -276,14 +298,30 @@ public class FolderService {
             throw new BusinessException("A folder with same name already exists in parent", HttpStatus.CONFLICT);
         }
 
+        Path trashMetadataPath = getFolderTrashMetadataPath(folder);
+        if (!Files.exists(trashMetadataPath)) {
+            throw new BusinessException("Folder is not deleted");
+        }
+
+        try {
+            String originalPath = Files.readString(trashMetadataPath).trim();
+            Path trashPath = getFolderTrashPath(folder);
+            createDirectories(Paths.get(originalPath).getParent());
+            Files.move(trashPath, Paths.get(originalPath));
+            Files.deleteIfExists(trashMetadataPath);
+            cleanupEmptyParents(trashPath.getParent());
+        } catch (IOException ex) {
+            throw new BusinessException("Nao foi possivel restaurar a pasta no disco: " + ex.getMessage(), HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+
         folderRepository.markSubtreeDeleted(id, false);
         arquivoRepository.markDeletedByFolderSubtree(id, false);
     }
 
     @Transactional
     public FolderResponseDTO move(FolderMoveDTO dto) {
-        Folder folder = getActiveFolderOrThrow(dto.getFolderId());
-        Folder newParent = getActiveFolderOrThrow(dto.getNewParentId());
+        Folder folder = resolveFolderByPath(dto.getFolderPath());
+        Folder newParent = resolveFolderByPath(dto.getNewParentPath());
 
         if (Boolean.TRUE.equals(folder.getIsRoot())) {
             throw new BusinessException("Root folder cannot be moved");
@@ -355,29 +393,77 @@ public class FolderService {
                 });
     }
 
-    private Folder getParentFolderForCreate(Integer parentId, Integer equipeId) {
-        if (parentId == null) {
-            if (equipeId == null) {
-                throw new BusinessException("equipeId is required when parentId is not provided", HttpStatus.BAD_REQUEST);
-            }
-            return ensureRootFolder(equipeId);
-        }
-
-        Folder parent = getActiveFolderOrThrow(parentId);
-        if (equipeId != null && !parent.getEquipe().getId().equals(equipeId)) {
-            throw new BusinessException("Provided equipeId does not match parent folder equipe", HttpStatus.BAD_REQUEST);
-        }
-        if (Boolean.TRUE.equals(parent.getDeleted())) {
-            throw new BusinessException("Cannot create folder inside a deleted folder");
-        }
-        return parent;
-    }
-
     private Folder getActiveFolderOrThrow(Integer id) {
         Folder folder = folderRepository.findByIdAndDeletedFalse(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Active folder not found with id: " + id));
         equipeAccessService.validateCurrentUserAccess(folder.getEquipe().getId());
         return folder;
+    }
+
+    public FolderResponseDTO updateByPath(FolderUpdateDTO dto) {
+        Folder folder = resolveFolderByPath(dto.getPath());
+        return update(folder.getId(), FolderUpdateDTO.builder().nome(dto.getNome()).build());
+    }
+
+    public void softDeleteByPath(String path) {
+        Folder folder = resolveFolderByPath(path);
+        softDelete(folder.getId());
+    }
+
+    public void restoreByPath(String path) {
+        Folder folder = resolveFolderByPath(path);
+        restore(folder.getId());
+    }
+
+    private Equipe resolveEquipeByTeamPath(String teamPath) {
+        Path normalizedTeamPath = getNormalizedAbsolutePath(teamPath, "Caminho da equipe informado e invalido");
+        List<Integer> accessibleEquipeIds = equipeAccessService.getAccessibleEquipeIdsForCurrentUser();
+
+        for (Equipe equipe : equipeRepository.findAllById(accessibleEquipeIds)) {
+            Path equipePath = getNormalizedTeamBasePath(equipe);
+            if (isSameOrChildPath(normalizedTeamPath, equipePath) && equipePath.equals(normalizedTeamPath)) {
+                return equipe;
+            }
+        }
+
+        throw new BusinessException("Caminho da equipe informado nao pertence a uma equipe acessivel", HttpStatus.FORBIDDEN);
+    }
+
+    private Folder resolveFolderByPath(String rawPath) {
+        String normalizedPath = resolveAuthorizedPath(rawPath);
+        List<Integer> accessibleEquipeIds = equipeAccessService.getAccessibleEquipeIdsForCurrentUser();
+
+        for (Equipe equipe : equipeRepository.findAllById(accessibleEquipeIds)) {
+            Path teamBase = getNormalizedTeamBasePath(equipe);
+            Path absolutePath = Paths.get(normalizedPath).normalize().toAbsolutePath();
+
+            if (!isSameOrChildPath(absolutePath, teamBase)) {
+                continue;
+            }
+
+            Folder root = folderRepository.findRootByEquipeId(equipe.getId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Root folder not found for equipe id: " + equipe.getId()));
+
+            if (absolutePath.equals(teamBase)) {
+                return root;
+            }
+
+            Path relative = teamBase.relativize(absolutePath);
+            Folder current = root;
+            for (Path segment : relative) {
+                String segmentName = segment.toString();
+                Folder next = folderRepository.findByParentIdAndDeletedFalse(current.getId())
+                        .stream()
+                        .filter(child -> child.getNome().equals(segmentName))
+                        .findFirst()
+                        .orElseThrow(() -> new ResourceNotFoundException("Folder not found with path: " + rawPath));
+                current = next;
+            }
+
+            return current;
+        }
+
+        throw new ResourceNotFoundException("Folder not found with path: " + rawPath);
     }
 
     private String resolveAuthorizedPath(String rawPath) {
@@ -414,19 +500,19 @@ public class FolderService {
 
     private void ensurePhysicalFolderExists(Equipe equipe, Folder parent, String folderName) {
         Path targetPath = buildPhysicalPath(equipe, parent, folderName);
-        try {
-            Files.createDirectories(targetPath);
-        } catch (IOException ex) {
-            throw new BusinessException("Nao foi possivel criar pasta fisica: " + ex.getMessage(), HttpStatus.INTERNAL_SERVER_ERROR);
-        }
+        createDirectories(targetPath);
     }
 
     private void ensureTeamBasePathExists(Equipe equipe) {
         Path basePath = getNormalizedTeamBasePath(equipe);
+        createDirectories(basePath);
+    }
+
+    private void createDirectories(Path path) {
         try {
-            Files.createDirectories(basePath);
+            Files.createDirectories(path);
         } catch (IOException ex) {
-            throw new BusinessException("Nao foi possivel preparar caminho base da equipe: " + ex.getMessage(), HttpStatus.INTERNAL_SERVER_ERROR);
+            throw new BusinessException("Nao foi possivel preparar diretorio: " + ex.getMessage(), HttpStatus.INTERNAL_SERVER_ERROR);
         }
     }
 
@@ -439,29 +525,37 @@ public class FolderService {
         }
 
         try {
-            Files.createDirectories(targetPath.getParent());
+            createDirectories(targetPath.getParent());
             Files.move(sourcePath, targetPath);
         } catch (IOException ex) {
             throw new BusinessException("Nao foi possivel mover pasta fisica: " + ex.getMessage(), HttpStatus.INTERNAL_SERVER_ERROR);
         }
     }
 
+    private Path buildFolderPath(Equipe equipe, Folder parent, String folderName) {
+        return buildPhysicalPath(equipe, parent, folderName);
+    }
+
+    private Path getFolderTrashRoot(Equipe equipe) {
+        Path basePath = getNormalizedTeamBasePath(equipe);
+        return basePath.resolve(".backnegocio-trash/folders").normalize().toAbsolutePath();
+    }
+
+    private Path getFolderTrashPath(Folder folder) {
+        return getFolderTrashRoot(folder.getEquipe()).resolve(String.valueOf(folder.getId())).resolve(folder.getNome());
+    }
+
+    private Path getFolderTrashMetadataPath(Folder folder) {
+        return getFolderTrashRoot(folder.getEquipe()).resolve(String.valueOf(folder.getId())).resolve("metadata.txt");
+    }
+
     private Path buildPhysicalPath(Equipe equipe, Folder parent, String folderName) {
         Path basePath = getNormalizedTeamBasePath(equipe);
-        Path resolved = basePath;
-
-        ArrayDeque<String> segments = new ArrayDeque<>();
-        Folder current = parent;
-        while (current != null && !Boolean.TRUE.equals(current.getIsRoot())) {
-            segments.push(current.getNome());
-            current = current.getParent();
+        if (parent == null) {
+            return basePath;
         }
 
-        while (!segments.isEmpty()) {
-            resolved = resolved.resolve(segments.pop());
-        }
-
-        resolved = resolved.resolve(folderName).normalize().toAbsolutePath();
+        Path resolved = buildPhysicalPath(equipe, parent.getParent(), parent.getNome()).resolve(folderName).normalize().toAbsolutePath();
         if (!resolved.startsWith(basePath)) {
             throw new BusinessException("Nome da pasta gera caminho invalido", HttpStatus.BAD_REQUEST);
         }
@@ -482,6 +576,34 @@ public class FolderService {
             return Paths.get(rawPath).normalize().toAbsolutePath();
         } catch (InvalidPathException ex) {
             throw new BusinessException(invalidMessage + ": " + ex.getMessage(), HttpStatus.BAD_REQUEST);
+        }
+    }
+
+    private boolean isSameOrChildPath(Path candidate, Path base) {
+        Path normalizedCandidate = candidate.normalize().toAbsolutePath();
+        Path normalizedBase = base.normalize().toAbsolutePath();
+
+        return normalizedCandidate.equals(normalizedBase) || normalizedCandidate.startsWith(normalizedBase);
+    }
+
+    private void cleanupEmptyParents(Path directory) {
+        if (directory == null) {
+            return;
+        }
+
+        try {
+            Path current = directory;
+            while (current != null && Files.isDirectory(current)) {
+                try (var entries = Files.list(current)) {
+                    if (entries.findAny().isPresent()) {
+                        break;
+                    }
+                }
+                Files.deleteIfExists(current);
+                current = current.getParent();
+            }
+        } catch (IOException ex) {
+            throw new BusinessException("Nao foi possivel limpar diretorios vazios: " + ex.getMessage(), HttpStatus.INTERNAL_SERVER_ERROR);
         }
     }
 

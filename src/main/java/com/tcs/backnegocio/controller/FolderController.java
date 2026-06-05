@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -41,14 +42,14 @@ public class FolderController {
         return ResponseEntity.status(HttpStatus.CREATED).body(folderService.create(dto));
     }
 
-    @GetMapping("/{id:\\d+}")
-    public ResponseEntity<FolderResponseDTO> findById(@PathVariable Integer id) {
-        return ResponseEntity.ok(folderService.findById(id));
+    @GetMapping("/by-path")
+    public ResponseEntity<FolderResponseDTO> findByPath(@RequestParam("path") String path) {
+        return ResponseEntity.ok(folderService.findByPath(path));
     }
 
-    @GetMapping("/tree/{folderId:\\d+}")
-    public ResponseEntity<FolderTreeNodeDTO> findTree(@PathVariable Integer folderId) {
-        return ResponseEntity.ok(folderService.findTree(folderId));
+    @GetMapping("/tree")
+    public ResponseEntity<FolderTreeNodeDTO> findTree(@RequestParam("path") String path) {
+        return ResponseEntity.ok(folderService.findTreeByPath(path));
     }
 
     @PostMapping("/content")
@@ -56,21 +57,20 @@ public class FolderController {
         return ResponseEntity.ok(folderService.findContentByPath(request.getPath()));
     }
 
-    @PutMapping("/{id:\\d+}")
-    public ResponseEntity<FolderResponseDTO> update(@PathVariable Integer id,
-                                                    @Valid @RequestBody FolderUpdateDTO dto) {
-        return ResponseEntity.ok(folderService.update(id, dto));
+    @PutMapping("/by-path")
+    public ResponseEntity<FolderResponseDTO> update(@Valid @RequestBody FolderUpdateDTO dto) {
+        return ResponseEntity.ok(folderService.updateByPath(dto));
     }
 
-    @DeleteMapping("/{id:\\d+}")
-    public ResponseEntity<Void> delete(@PathVariable Integer id) {
-        folderService.softDelete(id);
+    @DeleteMapping("/by-path")
+    public ResponseEntity<Void> delete(@RequestParam("path") String path) {
+        folderService.softDeleteByPath(path);
         return ResponseEntity.noContent().build();
     }
 
-    @PostMapping("/restore/{id:\\d+}")
-    public ResponseEntity<Void> restore(@PathVariable Integer id) {
-        folderService.restore(id);
+    @PostMapping("/restore/by-path")
+    public ResponseEntity<Void> restore(@RequestParam("path") String path) {
+        folderService.restoreByPath(path);
         return ResponseEntity.ok().build();
     }
 
