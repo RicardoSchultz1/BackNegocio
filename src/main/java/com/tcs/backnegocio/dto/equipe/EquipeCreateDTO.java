@@ -16,7 +16,4 @@ public class EquipeCreateDTO {
     private String nomeEmpresa;
 
     private Integer idUser;
-
-    @NotBlank
-    private String caminhoBase;
 }

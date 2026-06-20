@@ -72,10 +72,23 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ApiError> handleDataIntegrity(DataIntegrityViolationException ex) {
+        String detail = ex.getMostSpecificCause().getMessage();
+        String message = "Operation violates data constraints";
+
+        if (detail != null) {
+            if (detail.contains("email")) {
+                message = "E-mail já cadastrado";
+            } else if (detail.contains("cnpj")) {
+                message = "CNPJ já cadastrado";
+            } else if (detail.contains("file_hash")) {
+                message = "Arquivo já enviado anteriormente";
+            }
+        }
+
         ApiError apiError = ApiError.builder()
                 .status(HttpStatus.CONFLICT.value())
                 .error(HttpStatus.CONFLICT.getReasonPhrase())
-                .message("Operation violates data constraints")
+                .message(message)
                 .timestamp(LocalDateTime.now())
                 .build();
 

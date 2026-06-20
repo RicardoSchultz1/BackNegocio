@@ -220,12 +220,10 @@ public class FolderService {
         String normalizedPath = resolveAuthorizedPath(path);
 
         try {
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_JSON);
+            String encodedPath = normalizedPath.replace(" ", "%20");
+            String url = folderListUrl + "?parent_path=" + encodedPath;
 
-            HttpEntity<Map<String, String>> entity = new HttpEntity<>(Map.of("path", normalizedPath), headers);
-
-            var response = restTemplate.postForEntity(folderListUrl, entity, ExternalFolderListResponseDTO.class);
+            var response = restTemplate.getForEntity(url, ExternalFolderListResponseDTO.class);
 
             ExternalFolderListResponseDTO body = response.getBody();
             if (body == null) {
@@ -420,6 +418,9 @@ public class FolderService {
         List<Integer> accessibleEquipeIds = equipeAccessService.getAccessibleEquipeIdsForCurrentUser();
 
         for (Equipe equipe : equipeRepository.findAllById(accessibleEquipeIds)) {
+            if (equipe.getCaminhoBase() == null || equipe.getCaminhoBase().isBlank()) {
+                continue;
+            }
             Path equipePath = getNormalizedTeamBasePath(equipe);
             if (isSameOrChildPath(normalizedTeamPath, equipePath) && equipePath.equals(normalizedTeamPath)) {
                 return equipe;
@@ -434,6 +435,9 @@ public class FolderService {
         List<Integer> accessibleEquipeIds = equipeAccessService.getAccessibleEquipeIdsForCurrentUser();
 
         for (Equipe equipe : equipeRepository.findAllById(accessibleEquipeIds)) {
+            if (equipe.getCaminhoBase() == null || equipe.getCaminhoBase().isBlank()) {
+                continue;
+            }
             Path teamBase = getNormalizedTeamBasePath(equipe);
             Path absolutePath = Paths.get(normalizedPath).normalize().toAbsolutePath();
 
@@ -450,11 +454,20 @@ public class FolderService {
 
             Path relative = teamBase.relativize(absolutePath);
             Folder current = root;
+
+            // Backward compatibility: for legacy data, root folder name may still be part of the first segment.
+            boolean firstSegment = true;
             for (Path segment : relative) {
                 String segmentName = segment.toString();
+                if (firstSegment && segmentName.equalsIgnoreCase(root.getNome())) {
+                    firstSegment = false;
+                    continue;
+                }
+                firstSegment = false;
+
                 Folder next = folderRepository.findByParentIdAndDeletedFalse(current.getId())
                         .stream()
-                        .filter(child -> child.getNome().equals(segmentName))
+                        .filter(child -> child.getNome().equalsIgnoreCase(segmentName))
                         .findFirst()
                         .orElseThrow(() -> new ResourceNotFoundException("Folder not found with path: " + rawPath));
                 current = next;

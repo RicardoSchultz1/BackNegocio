@@ -74,12 +74,20 @@ public interface FolderRepository extends JpaRepository<Folder, Integer> {
             """, nativeQuery = true)
     List<Integer> findSubtreeIds(@Param("folderId") Integer folderId);
 
+    @Modifying(clearAutomatically = true)
+    @Query(value = "delete from folder where equipe_id = :equipeId", nativeQuery = true)
+    void deleteByEquipeId(@Param("equipeId") Integer equipeId);
+
+    @Modifying(clearAutomatically = true)
+    @Query(value = "delete from usuario_equipe where equipe_id = :equipeId", nativeQuery = true)
+    void deleteUsuarioEquipeLinks(@Param("equipeId") Integer equipeId);
+
     @Modifying
     @Query(value = """
             with recursive subtree as (
                 select id
-                from folder
-                where id = :folderId
+                from folder f
+                where f.id = :folderId
                 union all
                 select f.id
                 from folder f

@@ -66,4 +66,24 @@ public interface ArquivoRepository extends JpaRepository<Arquivo, Integer> {
             where folder_id in (select id from subtree)
             """, nativeQuery = true)
     int markDeletedByFolderSubtree(@Param("folderId") Integer folderId, @Param("deleted") boolean deleted);
+
+    @Modifying(clearAutomatically = true)
+    @Query(value = """
+            delete from document_chunks
+            where document_id in (
+                select a.id from arquivo a
+                join folder f on a.folder_id = f.id
+                where f.equipe_id = :equipeId
+            )
+            """, nativeQuery = true)
+    void deleteChunksByEquipeId(@Param("equipeId") Integer equipeId);
+
+    @Modifying(clearAutomatically = true)
+    @Query(value = """
+            delete from arquivo
+            where folder_id in (
+                select id from folder where equipe_id = :equipeId
+            )
+            """, nativeQuery = true)
+    void deleteByEquipeId(@Param("equipeId") Integer equipeId);
 }

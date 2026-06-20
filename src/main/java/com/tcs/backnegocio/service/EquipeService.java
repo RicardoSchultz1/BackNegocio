@@ -12,9 +12,12 @@ import com.tcs.backnegocio.entity.Usuario;
 import com.tcs.backnegocio.exception.BusinessException;
 import com.tcs.backnegocio.exception.ResourceNotFoundException;
 import com.tcs.backnegocio.repository.EmpresaRepository;
+import com.tcs.backnegocio.repository.ArquivoRepository;
 import com.tcs.backnegocio.repository.EquipeRepository;
+import com.tcs.backnegocio.repository.FolderRepository;
 import com.tcs.backnegocio.repository.UsuarioRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,9 +34,14 @@ public class EquipeService {
 
     private final EquipeRepository equipeRepository;
     private final EmpresaRepository empresaRepository;
+    private final ArquivoRepository arquivoRepository;
+    private final FolderRepository folderRepository;
     private final FolderService folderService;
     private final EquipeAccessService equipeAccessService;
     private final UsuarioRepository usuarioRepository;
+
+    @Value("${equipe.base-path}")
+    private String equipeBasePath;
 
     @Transactional
     public EquipeResponseDTO create(EquipeCreateDTO dto) {
@@ -45,7 +53,7 @@ public class EquipeService {
                 .findFirst()
                 .orElseThrow(() -> new BusinessException("Authenticated user has no empresa associated"));
 
-        String caminhoEquipe = createPhysicalTeamFolder(dto.getCaminhoBase(), dto.getNomeEmpresa());
+        String caminhoEquipe = createPhysicalTeamFolder(equipeBasePath, dto.getNomeEmpresa());
 
         Equipe equipe = Equipe.builder()
                 .nomeEmpresa(dto.getNomeEmpresa())
@@ -141,10 +149,20 @@ public class EquipeService {
             .toList();
         }
 
+    @Transactional
     public void delete(Integer id) {
         if (!equipeRepository.existsById(id)) {
             throw new ResourceNotFoundException("Equipe not found with id: " + id);
         }
+        // 1. document_chunks (FK para arquivo)
+        arquivoRepository.deleteChunksByEquipeId(id);
+        // 2. arquivo (FK para folder)
+        arquivoRepository.deleteByEquipeId(id);
+        // 3. folder
+        folderRepository.deleteByEquipeId(id);
+        // 4. usuario_equipe (join table)
+        folderRepository.deleteUsuarioEquipeLinks(id);
+        // 5. equipe
         equipeRepository.deleteById(id);
     }
 
@@ -168,8 +186,8 @@ public class EquipeService {
 
     private String createPhysicalTeamFolder(String caminhoBase, String nomeEquipe) {
         try {
-            Path basePath = Paths.get(caminhoBase).normalize().toAbsolutePath();
-            String nomeDiretorioEquipe = nomeEquipe.trim();
+            Path basePath = Paths.get(caminhoBase.toLowerCase()).normalize().toAbsolutePath();
+            String nomeDiretorioEquipe = nomeEquipe.trim().toLowerCase();
             Path teamPath = basePath.resolve(nomeDiretorioEquipe).normalize().toAbsolutePath();
 
             if (!teamPath.startsWith(basePath)) {

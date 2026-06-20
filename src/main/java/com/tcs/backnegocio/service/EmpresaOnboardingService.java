@@ -10,10 +10,12 @@ import com.tcs.backnegocio.repository.EmpresaRepository;
 import com.tcs.backnegocio.repository.EquipeRepository;
 import com.tcs.backnegocio.repository.UsuarioRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.HashSet;
 import java.util.Set;
@@ -28,6 +30,9 @@ public class EmpresaOnboardingService {
     private final PasswordEncoder passwordEncoder;
     private final FolderService folderService;
 
+    @Value("${equipe.base-path}")
+    private String equipeBasePath;
+
     @Transactional
     public EmpresaResponseDTO createEmpresaWithAdminAndEquipe(EmpresaCreateRequestDTO requestDTO) {
         EmpresaCreateDTO dtoEmpresa = requestDTO.getEmpresa();
@@ -39,8 +44,18 @@ public class EmpresaOnboardingService {
                 .build();
         empresa = empresaRepository.save(empresa);
 
+        String nomeEmpresa = dtoEmpresa.getNome().trim().toLowerCase();
+        Path teamPath = java.nio.file.Paths.get(equipeBasePath.toLowerCase()).normalize().toAbsolutePath()
+                .resolve(nomeEmpresa).normalize().toAbsolutePath();
+        try { java.nio.file.Files.createDirectories(teamPath); } catch (java.io.IOException ex) {
+            throw new com.tcs.backnegocio.exception.BusinessException(
+                "Nao foi possivel criar pasta da equipe: " + ex.getMessage(),
+                org.springframework.http.HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+
         Equipe equipe = Equipe.builder()
-                .nomeEmpresa(requestDTO.getEmpresa().getNome())
+                .nomeEmpresa(nomeEmpresa)
+                .caminhoBase(teamPath.toString())
                 .empresa(empresa)
                 .build();
         equipe = equipeRepository.save(equipe);

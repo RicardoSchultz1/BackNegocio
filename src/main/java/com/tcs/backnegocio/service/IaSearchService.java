@@ -93,7 +93,7 @@ public class IaSearchService {
                         String normalizedFilePath = null;
                         if (request.getFilePath() != null && !request.getFilePath().isBlank()) {
                                 normalizedFilePath = resolveAuthorizedPath(request.getFilePath());
-            }
+                        }
 
                         Map<String, Object> iaRequest = new java.util.HashMap<>();
                         iaRequest.put("question", request.getQuestion());
@@ -203,28 +203,66 @@ public class IaSearchService {
     }
 
         private IaSearchResponseDTO enforceAuthorizedPaths(IaSearchResponseDTO response) {
-                validateDocumentPaths(response.getDocuments());
-                validateDocumentPaths(response.getSources());
+                List<IaSearchDocumentDTO> allSources = response.getSources();
+                List<IaSearchDocumentDTO> allDocs = response.getDocuments();
+
+                List<IaSearchDocumentDTO> blockedSources = collectBlocked(allSources);
+                List<IaSearchDocumentDTO> blockedDocs = collectBlocked(allDocs);
+
+                response.setSources(filterAuthorizedDocs(allSources));
+                response.setDocuments(filterAuthorizedDocs(allDocs));
+
+                boolean noSources = response.getSources() == null || response.getSources().isEmpty();
+                boolean noDocs = response.getDocuments() == null || response.getDocuments().isEmpty();
+
+                if (noSources && noDocs) {
+                        List<IaSearchDocumentDTO> allBlocked = new java.util.ArrayList<>();
+                        if (blockedSources != null) allBlocked.addAll(blockedSources);
+                        if (blockedDocs != null) allBlocked.addAll(blockedDocs);
+
+                        String ownerInfo = allBlocked.stream()
+                                .map(doc -> findEquipeOwner(doc.getArquivoPath()))
+                                .filter(Objects::nonNull)
+                                .distinct()
+                                .collect(java.util.stream.Collectors.joining(", "));
+
+                        String message = "Voce nao possui acesso aos documentos relacionados a esta resposta.";
+                        if (!ownerInfo.isBlank()) {
+                                message += " Solicite acesso a equipe: " + ownerInfo + ".";
+                        }
+                        response.setAnswer(message);
+                }
+
                 return response;
         }
 
-        private void validateDocumentPaths(List<IaSearchDocumentDTO> docs) {
+        private List<IaSearchDocumentDTO> collectBlocked(List<IaSearchDocumentDTO> docs) {
+                if (docs == null || docs.isEmpty()) return Collections.emptyList();
+                return docs.stream()
+                        .filter(doc -> doc != null && doc.getArquivoPath() != null && !doc.getArquivoPath().isBlank())
+                        .filter(doc -> !isPathAuthorized(doc.getArquivoPath()))
+                        .toList();
+        }
+
+        private String findEquipeOwner(String rawPath) {
+                if (rawPath == null || rawPath.isBlank()) return null;
+                Path normalized = Paths.get(rawPath).normalize().toAbsolutePath();
+                return equipeRepository.findAll().stream()
+                        .filter(e -> e.getCaminhoBase() != null && !e.getCaminhoBase().isBlank())
+                        .filter(e -> normalized.startsWith(Paths.get(e.getCaminhoBase()).normalize().toAbsolutePath()))
+                        .map(Equipe::getNomeEmpresa)
+                        .findFirst()
+                        .orElse(null);
+        }
+
+        private List<IaSearchDocumentDTO> filterAuthorizedDocs(List<IaSearchDocumentDTO> docs) {
                 if (docs == null || docs.isEmpty()) {
-                        return;
+                        return docs;
                 }
-
-                for (IaSearchDocumentDTO doc : docs) {
-                        if (doc == null || doc.getArquivoPath() == null || doc.getArquivoPath().isBlank()) {
-                                continue;
-                        }
-
-                        if (!isPathAuthorized(doc.getArquivoPath())) {
-                                throw new BusinessException(
-                                                "Acesso negado: voce nao possui permissao para um ou mais caminhos retornados pela IA",
-                                                HttpStatus.FORBIDDEN
-                                );
-                        }
-                }
+                return docs.stream()
+                        .filter(doc -> doc != null)
+                        .filter(doc -> doc.getArquivoPath() == null || doc.getArquivoPath().isBlank() || isPathAuthorized(doc.getArquivoPath()))
+                        .toList();
         }
 
         private boolean isPathAuthorized(String rawPath) {
